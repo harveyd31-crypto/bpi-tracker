@@ -1,4 +1,4 @@
-const CACHE = "bpi-tracker-v1";
+const CACHE = "bpi-tracker-v2";
 const ASSETS = ["/", "/index.html", "/logo.png", "/manifest.json"];
 
 self.addEventListener("install", e => {

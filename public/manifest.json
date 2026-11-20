@@ -1,7 +1,7 @@
 {
-  "name": "BPI Agadir Tracker",
+  "name": "BPI Tracker",
   "short_name": "BPI Tracker",
-  "description": "BPI Agadir Field Operations Tracker — sample and truck ticket management",
+  "description": "BPI Tracker — sample and truck ticket management",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#000000",
