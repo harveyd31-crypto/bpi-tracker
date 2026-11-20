@@ -101,6 +101,8 @@ const POLL_MS    = 3000;
 const SAMPLE_STAGES = [
   { id:"collected", label:"Collected", sub:"Ticket scanned at mine", color:"#FF9F0A" },
 ];
+const TRUCK_DESTINATIONS = ["Nkob","Agadir"];
+const truckStagesFor = dest => TRUCK_STAGES.map(s=>s.id==="unloaded"?{...s,sub:`Weights confirmed ${dest||"at destination"}`}:s);
 const TRUCK_STAGES = [
   { id:"loaded",   label:"Truck Loaded",    sub:"Scanned at mine site",      color:"#FF9F0A" },
   { id:"unloaded", label:"Truck Unloaded",  sub:"Weights confirmed Agadir",  color:"#30D158" },
@@ -536,7 +538,7 @@ function HeroCard({type,ticket,currentStage,stages,geo,onClear}) {
               {ticket?.ticketNo||"—"}
             </div>
             <div style={{fontSize:13,color:C.t2}}>
-              {isTruck?`${ticket?.immatriculation||"—"}  ·  ${ticket?.fournisseur||"—"}`:`${ticket?.supplier||"—"}  ·  ${ticket?.mineReference||"—"}`}
+              {isTruck?`${ticket?.immatriculation||"—"}  ·  ${ticket?.fournisseur||"—"}${ticket?.destination?`  ·  → ${ticket.destination}`:""}`:`${ticket?.supplier||"—"}  ·  ${ticket?.mineReference||"—"}`}
             </div>
           </div>
           <button className="tapSm" onClick={onClear} style={{background:"rgba(255,69,58,0.10)",border:"0.5px solid rgba(255,69,58,0.25)",borderRadius:9,padding:"6px 11px",fontSize:12,color:C.red,fontWeight:600,flexShrink:0}}>Clear</button>
@@ -683,6 +685,7 @@ Status: ${stage.label}`
 
 // ─── Truck Module ─────────────────────────────────────────────────────────────
 function TruckModule({notify,addLog}) {
+  const [dest,setDest]       = useState("");
   const [data,setData]       = useState(null);
   const [loading,setLoading] = useState(true);
   const [manual,setManual]   = useState(false);
@@ -699,11 +702,12 @@ function TruckModule({notify,addLog}) {
   const lbl=t=>{const ton=t.poidsNet&&t.poidsNet!=="TBD"?t.poidsNet:t.poidsBrut&&t.poidsBrut!=="TBD"?"~"+t.poidsBrut:"TBD";return`TRUCK · ${t.ticketNo||"—"} · ${t.immatriculation||"—"} · ${t.fournisseur||"—"} · ${ton}`;};
 
   async function registerLoaded(ticket){
-    const t={poidsBrut:"TBD",poidsTare:"TBD",poidsNet:"TBD",...ticket};
+    if(!dest){notify("Choose destination first: Nkob or Agadir");return;}
+    const t={poidsBrut:"TBD",poidsTare:"TBD",poidsNet:"TBD",...ticket,destination:dest};
     const entry={ticket:t,currentStage:"loaded",history:{loaded:new Date().toISOString()}};
     await window.storage.set(TRUCK_KEY,JSON.stringify(entry), true);
     addLog({id:`T-${Date.now()}`,type:"truck",label:lbl(t),ticket:t,stageHistory:[{stage:"loaded",label:"Truck Loaded",ts:new Date().toISOString()}]});
-    setData(entry);lastS.current="loaded";setForm({});setManual(false);
+    setData(entry);lastS.current="loaded";setForm({});setManual(false);setDest("");
     const now3 = new Date().toLocaleString("en-GB",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"});
     notify(
 `🚛 TRUCK LOADED — ${now3}
@@ -714,6 +718,7 @@ Truck:       ${t.immatriculation||"—"}
 Fournisseur: ${t.fournisseur||"—"}
 Mine Ref:    ${t.mineReference||"—"}
 Marchandise: ${t.marchandise||"—"}
+Destination: ${t.destination||"—"}
 De:          ${t.lieuChargement||"—"}
 Vers:        ${t.lieuLivraison||"—"}
 --------------------
@@ -733,6 +738,7 @@ Status: Loaded — weights TBD`
 `🚛 TRUCK UNLOADED — ${now4}
 --------------------
 Ticket:      ${merged.ticketNo||"—"}
+Destination: ${merged.destination||"—"}
 Truck:       ${merged.immatriculation||"—"}
 Fournisseur: ${merged.fournisseur||"—"}
 Mine Ref:    ${merged.mineReference||"—"}
@@ -748,6 +754,7 @@ Status: Unloaded`
   async function clear(){await window.storage.delete(TRUCK_KEY, true);setData(null);lastS.current=null;}
   const ci=data?TRUCK_STAGES.findIndex(s=>s.id===data.currentStage):-1;
   const t=data?.ticket||{};
+  const stages=truckStagesFor(t.destination);
 
   if(loading) return <div style={{padding:"20px 0"}}>{[1,2,3].map(i=><div key={i} className="skeleton" style={{height:56,marginBottom:10}}/>)}</div>;
 
@@ -757,9 +764,21 @@ Status: Unloaded`
         <>
           <Card style={{marginBottom:14,padding:"14px 18px"}}>
             <div style={{fontSize:13,color:C.accent,fontWeight:600,marginBottom:3}}>Bon de Transport — Loaded</div>
-            <div style={{fontSize:12,color:C.t4,lineHeight:1.6}}>Scan at mine. Weights logged later by stock manager in Agadir.</div>
+            <div style={{fontSize:12,color:C.t4,lineHeight:1.6}}>Scan at mine. Weights logged later by stock manager at destination.</div>
           </Card>
-          {!manual
+          <Card style={{marginBottom:14,padding:"14px 18px"}}>
+            <div style={{fontSize:10,color:C.t4,letterSpacing:"0.1em",textTransform:"uppercase",fontWeight:600,marginBottom:10}}>Destination</div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+              {TRUCK_DESTINATIONS.map(d=>{const on=dest===d;return(
+                <button key={d} onClick={()=>setDest(d)} className="tap" style={{
+                  background:on?`linear-gradient(145deg,${C.accent},#E8890A)`:"rgba(255,255,255,0.04)",
+                  border:on?"none":`0.5px solid ${C.border}`,borderRadius:12,padding:"14px",
+                  color:on?"#000":C.t2,fontWeight:700,fontSize:15,transition:"all 0.2s",
+                }}>{d}</button>);})}
+            </div>
+            {!dest && <div style={{fontSize:12,color:C.t4,marginTop:10}}>Choose where this truck is going before scanning.</div>}
+          </Card>
+          {!dest ? null : !manual
             ? <ScanPanel context="truck" onScanned={registerLoaded} onManual={()=>setManual(true)}/>
             : (
               <Card style={{overflow:"visible"}}>
@@ -784,8 +803,8 @@ Status: Unloaded`
         </>
       ) : (
         <>
-          <HeroCard type="truck" ticket={t} currentStage={data.currentStage} stages={TRUCK_STAGES} geo={null} onClear={clear}/>
-          <Pipeline stages={TRUCK_STAGES} currentIndex={ci} history={data.history}>
+          <HeroCard type="truck" ticket={t} currentStage={data.currentStage} stages={stages} geo={null} onClear={clear}/>
+          <Pipeline stages={stages} currentIndex={ci} history={data.history}>
             {(stage,i,isCur)=>(
               <div>
                 {stage.id==="unloaded"&&isCur && (
@@ -866,6 +885,7 @@ function LogModule({entries, onDelete, onResendAll, onUpdate, onFixAll}) {
         msg = `🚛 TRUCK LOADED — ${ts}
 --------------------
 Ticket:      ${t.ticketNo||"—"}
+Destination: ${t.destination||"—"}
 Truck:       ${t.immatriculation||"—"}
 Fournisseur: ${t.fournisseur||"—"}
 Mine Ref:    ${t.mineReference||"—"}
@@ -940,6 +960,7 @@ Status: ${sh?.label||"—"}`;
               <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:4}}>
                 <div style={{display:"flex",alignItems:"center",gap:7}}>
                   <Pill label={isTruck?"TRUCK":"SAMPLE"} color={color} small/>
+                  {isTruck && et.destination && <Pill label={`→ ${et.destination}`} color={C.accent} small/>}
                   {entry.geo && <span style={{fontSize:11}}>📍</span>}
                 </div>
                 <div style={{color:C.t4,fontSize:13,transition:"transform 0.2s",transform:open?"rotate(180deg)":"none"}}>▼</div>

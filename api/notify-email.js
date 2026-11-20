@@ -15,7 +15,7 @@ export default async function handler(req, res) {
 
   const isTruck = type === "truck";
   const subject = isTruck
-    ? `🚛 Truck Loaded — ${ticket.ticketNo || "—"} · ${ticket.immatriculation || "—"} · ${ticket.fournisseur || "—"}`
+    ? `🚛 Truck Loaded${ticket.destination ? " → " + ticket.destination : ""} — ${ticket.ticketNo || "—"} · ${ticket.immatriculation || "—"} · ${ticket.fournisseur || "—"}`
     : `🧪 Sample Collected — ${ticket.supplier || "—"} · ${ticket.mineReference || "—"} · ${ticket.tonnage || "—"}`;
 
   const photoSection = photoUrl ? `
@@ -43,6 +43,7 @@ export default async function handler(req, res) {
 
   const rows = isTruck ? [
     ["Ticket No", ticket.ticketNo],
+    ["Destination", ticket.destination],
     ["Date", ticket.date],
     ["Truck", ticket.immatriculation],
     ["Fournisseur", ticket.fournisseur],
