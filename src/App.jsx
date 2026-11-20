@@ -101,7 +101,7 @@ const POLL_MS    = 3000;
 const SAMPLE_STAGES = [
   { id:"collected", label:"Collected", sub:"Ticket scanned at mine", color:"#FF9F0A" },
 ];
-const TRUCK_DESTINATIONS = ["Nkob","Agadir"];
+const TRUCK_DESTINATIONS = ["Nkob","Agadir","Nador"];
 const truckStagesFor = dest => TRUCK_STAGES.map(s=>s.id==="unloaded"?{...s,sub:`Weights confirmed ${dest||"at destination"}`}:s);
 const TRUCK_STAGES = [
   { id:"loaded",   label:"Truck Loaded",    sub:"Scanned at mine site",      color:"#FF9F0A" },
@@ -702,7 +702,7 @@ function TruckModule({notify,addLog}) {
   const lbl=t=>{const ton=t.poidsNet&&t.poidsNet!=="TBD"?t.poidsNet:t.poidsBrut&&t.poidsBrut!=="TBD"?"~"+t.poidsBrut:"TBD";return`TRUCK · ${t.ticketNo||"—"} · ${t.immatriculation||"—"} · ${t.fournisseur||"—"} · ${ton}`;};
 
   async function registerLoaded(ticket){
-    if(!dest){notify("Choose destination first: Nkob or Agadir");return;}
+    if(!dest){notify(`Choose destination first: ${TRUCK_DESTINATIONS.join(", ")}`);return;}
     const t={poidsBrut:"TBD",poidsTare:"TBD",poidsNet:"TBD",...ticket,destination:dest};
     const entry={ticket:t,currentStage:"loaded",history:{loaded:new Date().toISOString()}};
     await window.storage.set(TRUCK_KEY,JSON.stringify(entry), true);
@@ -768,7 +768,7 @@ Status: Unloaded`
           </Card>
           <Card style={{marginBottom:14,padding:"14px 18px"}}>
             <div style={{fontSize:10,color:C.t4,letterSpacing:"0.1em",textTransform:"uppercase",fontWeight:600,marginBottom:10}}>Destination</div>
-            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+            <div style={{display:"grid",gridTemplateColumns:`repeat(${TRUCK_DESTINATIONS.length},1fr)`,gap:8}}>
               {TRUCK_DESTINATIONS.map(d=>{const on=dest===d;return(
                 <button key={d} onClick={()=>setDest(d)} className="tap" style={{
                   background:on?`linear-gradient(145deg,${C.accent},#E8890A)`:"rgba(255,255,255,0.04)",
