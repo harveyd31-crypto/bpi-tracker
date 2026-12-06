@@ -327,6 +327,24 @@ export function pdfName(rec) {
 }
 
 export async function buildInvoicePdf(rec, imageDataUrl) {
+  // PDF = the scanned invoice only. The summary page is used only if the photo is missing.
+  let src = imageDataUrl;
+  if (!src && rec.photoUrl) {
+    try { src = await urlToDataUrl(rec.photoUrl.replace("/upload/", "/upload/w_1800,q_80,f_jpg/")); } catch { src = null; }
+  }
+  if (src) {
+    const { w, h } = await imgSize(src);
+    const landscape = w > h * 1.15;
+    const doc = new jsPDF({ unit: "mm", format: "a4", orientation: landscape ? "landscape" : "portrait" });
+    const PW = landscape ? 297 : 210, PH = landscape ? 210 : 297, m = 8;
+    const sc = Math.min((PW - 2 * m) / w, (PH - 2 * m) / h);
+    doc.addImage(src, "JPEG", (PW - w * sc) / 2, (PH - h * sc) / 2, w * sc, h * sc);
+    return doc;
+  }
+  return buildSummaryPdf(rec);
+}
+
+async function buildSummaryPdf(rec) {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   const W = 210, M = 16;
   let y = M;
@@ -402,22 +420,7 @@ export async function buildInvoicePdf(rec, imageDataUrl) {
   if (rec.notes) { y += 3; doc.setTextColor(60); doc.setFontSize(8.8); const w = doc.splitTextToSize(latin("Notes: " + rec.notes), W - 2 * M); doc.text(w, M, y); }
   doc.setFontSize(7.5); doc.setTextColor(150);
   doc.text(latin(`Record ${rec.id}`), M, 287);
-  doc.text("Page 2: original invoice image", W - M, 287, { align: "right" });
 
-  // Page 2: the scanned invoice
-  doc.addPage();
-  let src = imageDataUrl;
-  if (!src && rec.photoUrl) {
-    try { src = await urlToDataUrl(rec.photoUrl.replace("/upload/", "/upload/w_1800,q_80,f_jpg/")); } catch { src = null; }
-  }
-  if (src) {
-    const { w, h } = await imgSize(src);
-    const maxW = W - 2 * M, maxH = 297 - 2 * M;
-    const s = Math.min(maxW / w, maxH / h);
-    doc.addImage(src, "JPEG", (W - w * s) / 2, M, w * s, h * s);
-  } else {
-    doc.setFontSize(11); doc.setTextColor(120); doc.text("Original image not available.", M, M + 10);
-  }
   return doc;
 }
 
