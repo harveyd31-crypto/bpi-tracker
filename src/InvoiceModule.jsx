@@ -10,6 +10,11 @@ const OCR_MODEL = "claude-sonnet-4-20250514";
 // BPI's ICE as confirmed, plus the older 15-digit version seen on earlier letters.
 const BPI_ICES = ["0034876800000046", "003487680000046"];
 const TOL = 1; // MAD tolerance for arithmetic checks
+const ALLOCS = [
+  { id: "jig", label: "Jig plant", long: "Jig plant processing", color: "#0A84FF" },
+  { id: "agadir", label: "Agadir export", long: "Agadir export sales", color: "#30D158" },
+];
+const allocOf = id => ALLOCS.find(a => a.id === id);
 
 // Worked example given to the model with every scan (public/invoice-example.jpg)
 const EXAMPLE_JSON = {
@@ -74,6 +79,9 @@ function parseDate(s) { // DD/MM/YYYY → Date or null
   const d = new Date(y, +m[2] - 1, +m[1]);
   return isNaN(d) ? null : d;
 }
+
+const recDate = r => parseDate(r.invoiceDate) || new Date(r.createdAt);
+const byDateDesc = (a, b) => (recDate(b) - recDate(a)) || (new Date(b.createdAt) - new Date(a.createdAt));
 
 export function totalsOf(rec) {
   const lines = rec.lines || [];
@@ -212,7 +220,7 @@ export async function buildInvoicePdf(rec, imageDataUrl) {
     return yy;
   };
   const y1 = col(M, "Supplier", [["Name", rec.supplierName], ["Activity", rec.supplierDetails], ["Address", rec.supplierAddress], ["Tax status", rec.supplierTaxStatus], ["ICE", rec.supplierICE], ["CNSS", rec.supplierCNSS], ["Phone", rec.supplierPhone]]);
-  const y2 = col(W / 2 + 4, "Invoice", [["Facture N°", rec.invoiceNo], ["Date", rec.invoiceDate], ["Place", rec.place], ["Client", rec.clientName], ["Client ICE", rec.clientICE]]);
+  const y2 = col(W / 2 + 4, "Invoice", [["Facture N°", rec.invoiceNo], ["Date", rec.invoiceDate], ["Place", rec.place], ["Client", rec.clientName], ["Client ICE", rec.clientICE], ["Allocation", allocOf(rec.allocation)?.long || "Not assigned"]]);
   y = Math.max(y1, y2) + 5;
 
   // Lines table
@@ -363,6 +371,152 @@ function normalise(rec) {
   };
 }
 
+// ─── Allocation picker ────────────────────────────────────────────────────────
+function AllocPicker({ value, onChange }) {
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+      {ALLOCS.map(a => {
+        const on = value === a.id;
+        return (
+          <button key={a.id} className="tapSm" onClick={e => { e.stopPropagation(); onChange(on ? "" : a.id); }} style={{
+            background: on ? a.color : "rgba(255,255,255,0.04)", border: on ? "none" : `0.5px solid ${C.border}`,
+            borderRadius: 11, padding: "11px 6px", color: on ? "#000" : C.t2, fontWeight: 700, fontSize: 12.5, transition: "all 0.2s",
+          }}>{a.label}</button>
+        );
+      })}
+    </div>
+  );
+}
+
+// ─── Dashboard ────────────────────────────────────────────────────────────────
+const PERIODS = [["month", "This month"], ["3m", "3 months"], ["year", "This year"], ["all", "All"]];
+function Chips({ items, value, onChange, colorOf }) {
+  return (
+    <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 2 }}>
+      {items.map(([id, label]) => {
+        const on = value === id, col = colorOf?.(id) || C.purple;
+        return <button key={id} onClick={() => onChange(id)} style={{ flexShrink: 0, background: on ? col : "rgba(255,255,255,0.05)", border: on ? "none" : `0.5px solid ${C.border}`, borderRadius: 20, padding: "7px 13px", color: on ? "#000" : C.t3, fontWeight: 700, fontSize: 12 }}>{label}</button>;
+      })}
+    </div>
+  );
+}
+const H = ({ children }) => <div style={{ fontSize: 10, color: C.t4, letterSpacing: "0.1em", textTransform: "uppercase", fontWeight: 700, margin: "18px 2px 8px" }}>{children}</div>;
+const r2 = n => Math.round(n * 100) / 100;
+
+function aggregate(recs) {
+  const a = { n: 0, qty: 0, ht: 0, ttc: 0, min: null, max: null, last: null, review: 0 };
+  recs.forEach(r => {
+    const t = totalsOf(r);
+    a.n++; a.qty += t.qty; a.ht += t.ht || 0; a.ttc += t.ttc || 0;
+    if ((r.issues || []).length) a.review++;
+    (r.lines || []).forEach(l => { const p = num(l.unitPrice); if (p) { a.min = a.min === null ? p : Math.min(a.min, p); a.max = a.max === null ? p : Math.max(a.max, p); } });
+    const d = recDate(r); if (!a.last || d > a.last) a.last = d;
+  });
+  a.avg = a.qty ? a.ht / a.qty : null;
+  return a;
+}
+
+function InvoiceDashboard({ list, onBack }) {
+  const [period, setPeriod] = useState("month");
+  const [alloc, setAlloc] = useState("all");
+  const now = new Date();
+  const start = period === "month" ? new Date(now.getFullYear(), now.getMonth(), 1)
+    : period === "3m" ? new Date(now.getFullYear(), now.getMonth() - 2, 1)
+    : period === "year" ? new Date(now.getFullYear(), 0, 1) : null;
+  const inPeriod = list.filter(r => !start || recDate(r) >= start);
+  const recs = inPeriod.filter(r => alloc === "all" || (alloc === "none" ? !allocOf(r.allocation) : r.allocation === alloc));
+  const tot = aggregate(recs);
+
+  const group = keyFn => {
+    const m = {};
+    recs.forEach(r => { const k = keyFn(r); (m[k] = m[k] || []).push(r); });
+    return Object.entries(m).map(([k, rs]) => [k, aggregate(rs)]);
+  };
+  const suppliers = group(r => (r.supplierName || "—").trim().toUpperCase()).sort((a, b) => b[1].ht - a[1].ht);
+  const allocRows = [...ALLOCS.map(a => [a.id, a.long, a.color]), ["none", "Not assigned", C.t3]]
+    .map(([id, label, color]) => [label, color, aggregate(inPeriod.filter(r => id === "none" ? !allocOf(r.allocation) : r.allocation === id))])
+    .filter(([, , a]) => a.n);
+  const months = group(r => { const d = recDate(r); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; }).sort((a, b) => b[0].localeCompare(a[0])).slice(0, 12);
+  const maxSupHt = Math.max(1, ...suppliers.map(([, a]) => a.ht)), maxMonth = Math.max(1, ...months.map(([, a]) => a.ht));
+  const unassigned = inPeriod.filter(r => !allocOf(r.allocation)).length;
+
+  return (
+    <div style={{ animation: "fadeUp 0.3s ease" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
+        <button onClick={onBack} style={{ background: "rgba(255,255,255,0.05)", border: `0.5px solid ${C.border}`, borderRadius: 10, padding: "8px 13px", color: C.t2, fontWeight: 600, fontSize: 13 }}>‹ Invoices</button>
+        <div style={{ fontSize: 17, fontWeight: 700, color: C.t1, letterSpacing: "-0.02em" }}>Purchases</div>
+      </div>
+      <Chips items={PERIODS} value={period} onChange={setPeriod} />
+      <div style={{ height: 8 }} />
+      <Chips items={[["all", "All"], ...ALLOCS.map(a => [a.id, a.label]), ["none", "Not assigned"]]} value={alloc} onChange={setAlloc} colorOf={id => allocOf(id)?.color || (id === "none" ? C.accent : C.t1)} />
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 14 }}>
+        <Stat label="Quantity (T)" value={fmtQty(r2(tot.qty))} />
+        <Stat label="Avg price HT / T" value={tot.avg !== null ? fmtQty(r2(tot.avg)) : "—"} />
+        <Stat label="Total TTC (MAD)" value={fmtQty(Math.round(tot.ttc))} color={C.green} />
+        <Stat label="Invoices" value={tot.n} />
+      </div>
+      {(tot.review > 0 || unassigned > 0) && (
+        <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+          {tot.review > 0 && <Pill label={`${tot.review} to review`} color={C.accent} />}
+          {unassigned > 0 && <Pill label={`${unassigned} not assigned`} color={C.t3} />}
+        </div>
+      )}
+
+      {recs.length === 0 ? <div style={{ textAlign: "center", color: C.t4, fontSize: 13, padding: "40px 0" }}>No invoices for this selection</div> : (<>
+        <H>By supplier</H>
+        <Card style={{ padding: "4px 14px" }}>
+          {suppliers.map(([name, a], i) => (
+            <div key={name} style={{ padding: "12px 0", borderTop: i ? `0.5px solid ${C.border}` : "none" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+                <span style={{ fontSize: 14, fontWeight: 700, color: C.t1 }}>{name}</span>
+                <span style={{ fontSize: 14, fontWeight: 700, color: C.green }}>{fmtQty(Math.round(a.ttc))}</span>
+              </div>
+              <div style={{ height: 5, borderRadius: 3, background: "rgba(255,255,255,0.06)", margin: "7px 0" }}>
+                <div style={{ width: `${(a.ht / maxSupHt) * 100}%`, height: "100%", borderRadius: 3, background: C.purple }} />
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", fontSize: 11.5, color: C.t3, gap: 6 }}>
+                <span><b style={{ color: C.t1 }}>{fmtQty(r2(a.qty))}</b> T</span>
+                <span>avg <b style={{ color: C.t1 }}>{a.avg !== null ? fmtQty(r2(a.avg)) : "—"}</b></span>
+                <span style={{ textAlign: "right" }}>{a.n} inv.</span>
+              </div>
+              <div style={{ fontSize: 11, color: C.t4, marginTop: 3 }}>
+                {a.min !== null && (a.min === a.max ? `${fmtQty(a.min)} MAD/T` : `${fmtQty(a.min)}–${fmtQty(a.max)} MAD/T`)}
+                {a.last && ` · last ${a.last.toLocaleDateString("en-GB")}`}
+              </div>
+            </div>
+          ))}
+        </Card>
+
+        {allocRows.length > 0 && <><H>By allocation</H>
+          <Card style={{ padding: "4px 14px" }}>
+            {allocRows.map(([label, color, a], i) => (
+              <div key={label} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 0", borderTop: i ? `0.5px solid ${C.border}` : "none" }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600, color: C.t1 }}><span style={{ width: 8, height: 8, borderRadius: "50%", background: color }} />{label}</span>
+                <span style={{ fontSize: 12, color: C.t3, textAlign: "right" }}><b style={{ color: C.t1 }}>{fmtQty(r2(a.qty))} T</b> · avg {a.avg !== null ? fmtQty(r2(a.avg)) : "—"}<br />{fmtQty(Math.round(a.ttc))} MAD</span>
+              </div>
+            ))}
+          </Card></>}
+
+        <H>By month</H>
+        <Card style={{ padding: "4px 14px" }}>
+          {months.map(([m, a], i) => (
+            <div key={m} style={{ padding: "10px 0", borderTop: i ? `0.5px solid ${C.border}` : "none" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5 }}>
+                <span style={{ color: C.t1, fontWeight: 600 }}>{new Date(m + "-01").toLocaleString("en-GB", { month: "short", year: "numeric" })}</span>
+                <span style={{ color: C.t3 }}>{fmtQty(r2(a.qty))} T · avg {a.avg !== null ? fmtQty(r2(a.avg)) : "—"} · <b style={{ color: C.green }}>{fmtQty(Math.round(a.ttc))}</b></span>
+              </div>
+              <div style={{ height: 5, borderRadius: 3, background: "rgba(255,255,255,0.06)", marginTop: 6 }}>
+                <div style={{ width: `${(a.ht / maxMonth) * 100}%`, height: "100%", borderRadius: 3, background: C.green }} />
+              </div>
+            </div>
+          ))}
+        </Card>
+      </>)}
+    </div>
+  );
+}
+
 // ─── Crop editor (CamScanner-style) ───────────────────────────────────────────
 function CropEditor({ src, corners, found, onChange, onAuto, onCancel, onConfirm, clean, setClean }) {
   const box = useRef(null);
@@ -431,6 +585,7 @@ export default function InvoiceModule({ notify }) {
   const [confirmDel, setConfirmDel] = useState(null);
   const [crop, setCrop] = useState(null); // {img, src, corners, auto, found}
   const [clean, setClean] = useState(true);
+  const [view, setView] = useState("list"); // list | dashboard
   const camRef = useRef(null), upRef = useRef(null);
   const photoP = useRef(null);
 
@@ -515,6 +670,7 @@ Facture:     ${r.invoiceNo || "—"} · ${r.invoiceDate || "—"}
 Quantité:    ${t.qty ? fmtQty(t.qty) + " " + t.unit : "—"}
 Prix unit.:  ${t.avgPrice !== null && t.qty ? fmtMAD(t.avgPrice) : "—"}
 Total TTC:   ${fmtMAD(t.ttc)}
+Affectation: ${allocOf(r.allocation)?.long || "—"}
 --------------------
 ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Checks OK"}`);
       if (!photoUrl) alert("Saved, but the photo upload failed, so the PDF will only have page 1. You can delete and rescan to attach it.");
@@ -529,6 +685,12 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
 
   async function pdf(r) { setBusy(r.id); try { await sharePdf(r); } catch (e) { alert("PDF failed: " + e.message); } finally { setBusy(null); } }
   async function del(id) { await saveList(list.filter(x => x.id !== id)); setConfirmDel(null); }
+  async function setAllocation(id, value) {
+    let cur = list;
+    try { const x = await window.storage.get(INVOICE_KEY, true); cur = JSON.parse(x.value) || list; } catch { /* use local */ }
+    await saveList(cur.map(r => r.id === id ? { ...r, allocation: value } : r));
+  }
+  const sorted = [...list].sort(byDateDesc);
 
   // Month summary
   const now = new Date();
@@ -538,6 +700,8 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
   const mQty = monthRecs.reduce((a, r) => a + totalsOf(r).qty, 0), mTtc = monthRecs.reduce((a, r) => a + (totalsOf(r).ttc || 0), 0);
 
   const set = (k, v) => setRec(p => ({ ...p, [k]: v }));
+
+  if (view === "dashboard") return <InvoiceDashboard list={list} onBack={() => setView("list")} />;
 
   return (
     <div style={{ animation: "fadeUp 0.3s ease" }}>
@@ -601,6 +765,8 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
               <Field label="TVA" value={rec.tva ?? ""} onChange={e => set("tva", e.target.value)} />
               <Field label="Total TTC" value={rec.totalTTC ?? ""} onChange={e => set("totalTTC", e.target.value)} highlight />
             </div>
+            <div style={{ fontSize: 10, fontWeight: 700, color: C.t4, letterSpacing: "0.07em", textTransform: "uppercase", margin: "14px 0 6px 2px" }}>Allocation</div>
+            <AllocPicker value={rec.allocation} onChange={v => set("allocation", v)} />
             <div style={{ marginTop: 12 }}><Field label="Notes" value={rec.notes} onChange={e => set("notes", e.target.value)} placeholder="Optional" /></div>
           </div>
           <div style={{ padding: "4px 18px 18px" }}>
@@ -613,8 +779,11 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
 
       {/* Month summary */}
       {loaded && list.length > 0 && state === "idle" && (
-        <Card style={{ padding: "14px 18px", marginBottom: 14 }}>
-          <div style={{ fontSize: 10, color: C.t4, letterSpacing: "0.1em", textTransform: "uppercase", fontWeight: 600, marginBottom: 10 }}>{now.toLocaleString("en-GB", { month: "long", year: "numeric" })}</div>
+        <Card tap onClick={() => setView("dashboard")} style={{ padding: "14px 18px", marginBottom: 14, cursor: "pointer" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+            <div style={{ fontSize: 10, color: C.t4, letterSpacing: "0.1em", textTransform: "uppercase", fontWeight: 600 }}>{now.toLocaleString("en-GB", { month: "long", year: "numeric" })}</div>
+            <div style={{ fontSize: 12, color: C.purple, fontWeight: 700 }}>Dashboard ›</div>
+          </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: Object.keys(bySupplier).length ? 12 : 0 }}>
             <Stat label="Invoices" value={monthRecs.length} />
             <Stat label="Quantity" value={fmtQty(Math.round(mQty * 1000) / 1000)} />
@@ -630,7 +799,7 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
       )}
 
       {/* Records */}
-      {state === "idle" && list.map(r => {
+      {state === "idle" && sorted.map(r => {
         const t = totalsOf(r), isOpen = open[r.id], n = (r.issues || []).length;
         return (
           <Card key={r.id} style={{ marginBottom: 10 }}>
@@ -639,6 +808,7 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
                 <div style={{ display: "flex", gap: 6 }}>
                   <Pill label="INVOICE" color={C.purple} small />
                   {n ? <Pill label={`${n} to review`} color={C.accent} small /> : <Pill label="checked" color={C.green} small />}
+                  {allocOf(r.allocation) && <Pill label={allocOf(r.allocation).label} color={allocOf(r.allocation).color} small />}
                 </div>
                 <span style={{ fontSize: 11, color: C.t4 }}>{r.invoiceDate || new Date(r.createdAt).toLocaleDateString("en-GB")}</span>
               </div>
@@ -649,6 +819,8 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
               <div style={{ padding: "0 16px 14px", animation: "fadeUp 0.2s ease" }}>
                 <Divider style={{ marginBottom: 12 }} />
                 <SummaryCard rec={r} />
+                <div style={{ fontSize: 10, fontWeight: 700, color: C.t4, letterSpacing: "0.07em", textTransform: "uppercase", margin: "14px 0 6px 2px" }}>Allocation</div>
+                <AllocPicker value={r.allocation} onChange={v => setAllocation(r.id, v)} />
                 <div style={{ display: "grid", gridTemplateColumns: r.photoUrl ? "1fr 1fr 0.8fr" : "1fr 0.8fr", gap: 8, marginTop: 12 }}>
                   <button className="tapSm" onClick={() => pdf(r)} disabled={busy === r.id} style={{ background: `${C.purple}18`, border: `0.5px solid ${C.purple}40`, borderRadius: 11, padding: "11px", color: C.purple, fontWeight: 700, fontSize: 12 }}>{busy === r.id ? "Building…" : "📄 PDF"}</button>
                   {r.photoUrl && <button className="tapSm" onClick={() => window.open(r.photoUrl, "_blank")} style={{ background: "rgba(255,255,255,0.04)", border: `0.5px solid ${C.border}`, borderRadius: 11, padding: "11px", color: C.t2, fontWeight: 600, fontSize: 12 }}>🖼 Photo</button>}
@@ -670,6 +842,6 @@ function EMPTY() {
     supplierName: "", supplierDetails: "", supplierAddress: "", supplierTaxStatus: "", supplierICE: "", supplierCNSS: "", supplierPhone: "",
     invoiceNo: "", invoiceDate: "", place: "", clientName: "", clientICE: "", currency: "MAD",
     lines: [{ designation: "", quantity: "", unit: "T", unitPrice: "", lineTotal: "" }],
-    totalHT: "", tva: "", totalTTC: "", amountInWords: "", notes: "",
+    totalHT: "", tva: "", totalTTC: "", amountInWords: "", notes: "", allocation: "",
   };
 }
