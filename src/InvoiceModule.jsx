@@ -424,13 +424,44 @@ async function buildSummaryPdf(rec) {
   return doc;
 }
 
+// Message sent with the PDF (copied to the clipboard too, as WhatsApp often drops shared text)
+const plain = n => n === null || n === undefined ? "—" : String(Math.round(n * 100) / 100).replace(".", ",");
+export function approvalMessage(rec) {
+  const t = totalsOf(rec);
+  const unit = u => (u || "").trim().toUpperCase() === "T" ? "MT" : (u || "").trim();
+  const lines = (rec.lines || []).filter(l => num(l.quantity) || num(l.lineTotal));
+  const lineTxt = lines.length
+    ? lines.map(l => {
+        const q = num(l.quantity), p = num(l.unitPrice), tot = num(l.lineTotal) ?? (q && p ? q * p : null);
+        return q && p ? `${plain(q)} ${unit(l.unit)} x ${plain(p)} MAD. ${plain(tot)} MAD.` : `${l.designation || "Total"}: ${plain(tot ?? t.ttc)} MAD.`;
+      }).join("\n")
+    : `${plain(t.ttc)} MAD.`;
+  const total = lines.length > 1 ? `\nTotal: ${plain(t.ttc)} MAD.` : "";
+  const from = `${rec.supplierName || "supplier"}${rec.invoiceNo ? ` (facture ${rec.invoiceNo}${rec.invoiceDate ? `, ${rec.invoiceDate}` : ""})` : rec.invoiceDate ? ` (${rec.invoiceDate})` : ""}`;
+  if (isBarite(rec)) {
+    return `Dear Arun,\n\nPlease find attached new invoice from ${from}.\n\nDensity: \n\n${lineTxt}${total}\n\nAttached the result it comes from.\n\nCan you please run approvals.`;
+  }
+  return `Dear Arun,\n\nPlease find attached new ${rec.docType === "bon" ? "bon" : "invoice"} from ${from}${rec.expenseLabel ? ` - ${rec.expenseLabel}` : ""}.\n\n${lineTxt}${total}\n\nCan you please run approvals.`;
+}
+
+async function copyText(txt) {
+  try { await navigator.clipboard.writeText(txt); return true; }
+  catch {
+    try { const ta = document.createElement("textarea"); ta.value = txt; document.body.appendChild(ta); ta.select(); const ok = document.execCommand("copy"); ta.remove(); return ok; }
+    catch { return false; }
+  }
+}
+
 async function sharePdf(rec, imageDataUrl) {
+  const msg = approvalMessage(rec);
+  const copied = copyText(msg); // start while the tap is still "fresh" for the browser
   const doc = await buildInvoicePdf(rec, imageDataUrl);
   const name = pdfName(rec);
   const blob = doc.output("blob");
   const file = new File([blob], name, { type: "application/pdf" });
+  await copied;
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
-    try { await navigator.share({ files: [file], title: name, text: summaryText(rec) }); return; }
+    try { await navigator.share({ files: [file], title: name, text: msg }); return; }
     catch (e) { if (e.name === "AbortError") return; }
   }
   doc.save(name);
@@ -767,6 +798,7 @@ export default function InvoiceModule({ notify }) {
   const [crop, setCrop] = useState(null); // {img, src, corners, auto, found}
   const [clean, setClean] = useState(true);
   const [view, setView] = useState("list"); // list | dashboard
+  const [copied, setCopied] = useState(null);
   const camRef = useRef(null), upRef = useRef(null);
   const photoP = useRef(null);
 
@@ -869,7 +901,7 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
     finally { setSaving(false); }
   }
 
-  async function pdf(r) { setBusy(r.id); try { await sharePdf(r); } catch (e) { alert("PDF failed: " + e.message); } finally { setBusy(null); } }
+  async function pdf(r) { setBusy(r.id); try { await sharePdf(r); setCopied(r.id); setTimeout(() => setCopied(null), 4000); } catch (e) { alert("PDF failed: " + e.message); } finally { setBusy(null); } }
   async function del(id) { setList(l => l.filter(x => x.id !== id)); setConfirmDel(null); await _fs.deleteDoc(invRef(id)); }
   async function setField(id, key, value) {
     setList(l => l.map(r => r.id === id ? { ...r, [key]: value } : r));
@@ -1032,6 +1064,7 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
                     ? <button className="tapSm" onClick={() => del(r.id)} style={{ background: C.red, border: "none", borderRadius: 11, padding: "11px", color: "#fff", fontWeight: 700, fontSize: 12 }}>Confirm?</button>
                     : <button className="tapSm" onClick={() => setConfirmDel(r.id)} style={{ background: "rgba(255,69,58,0.08)", border: "0.5px solid rgba(255,69,58,0.25)", borderRadius: 11, padding: "11px", color: C.red, fontWeight: 600, fontSize: 12 }}>Delete</button>}
                 </div>
+                {copied === r.id && <div style={{ fontSize: 12, color: C.green, marginTop: 8, textAlign: "center" }}>✓ Message for Arun copied, paste it with the PDF</div>}
               </div>
             )}
           </Card>
