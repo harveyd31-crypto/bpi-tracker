@@ -19,8 +19,8 @@ async function migrateOldInvoices() {
     await _fs.setDoc(_fs.doc(_fs._db, "bpi", "bpi-invoices-migrated-v2"), { value: String(arr.length), updatedAt: Date.now() });
   } catch (e) { console.warn("invoice migration:", e.message); }
 }
-// BPI's ICE as confirmed, plus the older 15-digit version seen on earlier letters.
-const BPI_ICES = ["0034876800000046", "003487680000046"];
+// BPI's ICE as printed on the DGI notification (Direction Générale des Impôts)
+const BPI_ICES = ["003487680000046"];
 const TOL = 1; // MAD tolerance for arithmetic checks
 const ALLOCS = [
   { id: "jig", label: "Jig plant", long: "Jig plant processing", color: "#0A84FF" },
@@ -786,7 +786,11 @@ export default function InvoiceModule({ notify }) {
     migrateOldInvoices().then(() => {
       if (!alive) return;
       const q = _fs.query(_fs.collection(_fs._db, "bpi"), _fs.orderBy("_invTs", "desc"));
-      unsub = _fs.onSnapshot(q, snap => { setList(snap.docs.map(d => d.data().rec).filter(Boolean)); setLoaded(true); }, () => setLoaded(true));
+      unsub = _fs.onSnapshot(q, snap => {
+        const recs = snap.docs.map(d => d.data().rec).filter(Boolean);
+        setList(recs.map(r => ({ ...r, issues: checkInvoice({ ...r, doubts: [] }, recs) })));
+        setLoaded(true);
+      }, () => setLoaded(true));
     });
     return () => { alive = false; unsub(); };
   }, []);
