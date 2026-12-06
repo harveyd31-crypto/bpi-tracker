@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { initializeApp } from "firebase/app";
-import { getFirestore, doc, getDoc, setDoc, deleteDoc } from "firebase/firestore";
+import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, query, orderBy, limit, onSnapshot, writeBatch } from "firebase/firestore";
 import InvoiceModule from "./InvoiceModule.jsx";
 
 // ─── Firebase ─────────────────────────────────────────────────────────────────
@@ -18,12 +18,56 @@ window.storage = {
   get:    async k => { const s=await getDoc(doc(_db,"bpi",k)); if(!s.exists()) throw new Error("not found"); return {key:k,value:s.data().value}; },
   set:    async (k,v) => { await setDoc(doc(_db,"bpi",k),{value:v,updatedAt:Date.now()}); return {key:k,value:v}; },
   delete: async k => { await deleteDoc(doc(_db,"bpi",k)); return {key:k,deleted:true}; },
+  // live updates for one key (replaces polling: only charged when it changes)
+  watch:  (k, cb) => onSnapshot(doc(_db,"bpi",k), () => cb(), () => {}),
 };
+
+// ─── Log storage: one document per entry (no size or count limit) ────────────
+// Docs live in the same "bpi" collection as "log-<id>" with {_logTs, entry}.
+// The old single-document log (bpi-log-v4) is kept untouched as a backup.
+const LOG_PAGE = 300;
+const logRef = id => doc(_db, "bpi", "log-" + id);
+function entryTs(e, i) {
+  const sh = e?.stageHistory?.[0]?.ts; const t = sh ? Date.parse(sh) : NaN;
+  if (!isNaN(t)) return t;
+  const m = String(e?.id || "").match(/(\d{12,})/); if (m) return +m[1];
+  return 1e12 - i; // keep old order
+}
+async function migrateOldLog() {
+  try {
+    const flag = await getDoc(doc(_db, "bpi", "bpi-log-migrated-v5"));
+    if (flag.exists()) return;
+    const old = await getDoc(doc(_db, "bpi", "bpi-log-v4"));
+    const arr = old.exists() ? JSON.parse(old.data().value || "[]") : [];
+    for (let i = 0; i < arr.length; i += 400) {
+      const b = writeBatch(_db);
+      arr.slice(i, i + 400).forEach((e, j) => b.set(logRef(e.id), { _logTs: entryTs(e, i + j), entry: e }));
+      await b.commit();
+    }
+    await setDoc(doc(_db, "bpi", "bpi-log-migrated-v5"), { value: String(arr.length), updatedAt: Date.now() });
+  } catch (e) { console.warn("log migration:", e.message); }
+}
+export const _fs = { _db, doc, getDoc, setDoc, deleteDoc, collection, query, orderBy, limit, onSnapshot, writeBatch };
+
+// Shrink phone photos before upload (keeps Cloudinary storage low)
+async function shrinkForUpload(file, max = 2000, q = 0.82) {
+  try {
+    if (!(file instanceof Blob) || !/^image\//.test(file.type) || file.size < 600000) return file;
+    const url = URL.createObjectURL(file);
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const cv = document.createElement("canvas"); cv.width = Math.round(img.naturalWidth * s); cv.height = Math.round(img.naturalHeight * s);
+    cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height); URL.revokeObjectURL(url);
+    const blob = await new Promise(r => cv.toBlob(r, "image/jpeg", q));
+    return blob && blob.size < file.size ? blob : file;
+  } catch { return file; }
+}
 
 // ─── Cloudinary ───────────────────────────────────────────────────────────────
 const CL_CLOUD  = "digrxz7uv";
 const CL_PRESET = "bpi_tracker";
 async function uploadPhoto(file, folder) {
+  file = await shrinkForUpload(file);
   const fd = new FormData();
   fd.append("file", file); fd.append("upload_preset", CL_PRESET); fd.append("folder", `bpi-tracker/${folder}`);
   const r = await fetch(`https://api.cloudinary.com/v1_1/${CL_CLOUD}/image/upload`,{method:"POST",body:fd});
@@ -567,6 +611,19 @@ function HeroCard({type,ticket,currentStage,stages,geo,onClear}) {
   );
 }
 
+// ─── Email notification (Vercel function api/notify-email) ──────────────────
+async function sendEmail(type, ticket, ts, geo, photoUrl, extraPhotos) {
+  try {
+    const res = await fetch("/api/notify-email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type, ticket, ts, geo, photoUrl, extraPhotos: extraPhotos||[] }),
+    });
+    const data = await res.json();
+    if (!res.ok) console.error("Email error:", data.error);
+    else console.log("Email sent:", data.id);
+  } catch(e) { console.warn("Email notify failed:", e.message); }
+}
 // ─── Sample Module ────────────────────────────────────────────────────────────
 function SampleModule({notify,addLog}) {
   const [data,setData]       = useState(null);
@@ -580,7 +637,7 @@ function SampleModule({notify,addLog}) {
     try{const r=await window.storage.get(SAMPLE_KEY, true);if(r){const d=JSON.parse(r.value);setData(d);if(n&&lastS.current!==null&&lastS.current!==d.currentStage){const s=SAMPLE_STAGES.find(x=>x.id===d.currentStage),t=d.ticket||{};notify(`🧪 ${t.ticketNo||""} → ${s?.label}`);}lastS.current=d.currentStage;}else setData(null);}catch{setData(null);}
     setLoading(false);
   }
-  useEffect(()=>{load(false);poll.current=setInterval(()=>load(true),POLL_MS);return()=>clearInterval(poll.current);},[]);
+  useEffect(()=>{load(false);return window.storage.watch(SAMPLE_KEY,()=>load(true));},[]);
 
   const lbl=t=>`SAMPLE · ${t.ticketNo||"—"} · ${t.supplier||"—"} · ${t.mineReference||"—"} · ${t.tonnage||"TBD"}`;
 
@@ -698,7 +755,7 @@ function TruckModule({notify,addLog}) {
     try{const r=await window.storage.get(TRUCK_KEY, true);if(r){const d=JSON.parse(r.value);setData(d);if(n&&lastS.current!==null&&lastS.current!==d.currentStage){const s=TRUCK_STAGES.find(x=>x.id===d.currentStage),t=d.ticket||{};notify(`🚛 ${t.ticketNo||""} → ${s?.label}`);}lastS.current=d.currentStage;}else setData(null);}catch{setData(null);}
     setLoading(false);
   }
-  useEffect(()=>{load(false);poll.current=setInterval(()=>load(true),POLL_MS);return()=>clearInterval(poll.current);},[]);
+  useEffect(()=>{load(false);return window.storage.watch(TRUCK_KEY,()=>load(true));},[]);
 
   const lbl=t=>{const ton=t.poidsNet&&t.poidsNet!=="TBD"?t.poidsNet:t.poidsBrut&&t.poidsBrut!=="TBD"?"~"+t.poidsBrut:"TBD";return`TRUCK · ${t.ticketNo||"—"} · ${t.immatriculation||"—"} · ${t.fournisseur||"—"} · ${ton}`;};
 
@@ -852,7 +909,7 @@ async function downloadSlip(url, filename) {
   }
 }
 
-function LogModule({entries, onDelete, onResendAll, onUpdate, onFixAll}) {
+function LogModule({entries, onDelete, onResendAll, onUpdate, onFixAll, hasMore, onLoadMore}) {
   const [expanded,setExpanded] = useState({});
   const [confirming,setConfirming] = useState(null);
   const [resending,setResending] = useState(false);
@@ -948,7 +1005,7 @@ Status: ${sh?.label||"—"}`;
     <div style={{animation:"fadeUp 0.3s ease"}}>
       <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:14}}>
         <div style={{fontSize:10,color:C.t4,letterSpacing:"0.12em",fontWeight:700,textTransform:"uppercase"}}>
-          {entries.length} {entries.length===1?"Entry":"Entries"} — Newest first
+          Newest first
         </div>
       </div>
       {entries.map((entry,idx)=>{
@@ -1066,6 +1123,9 @@ Status: ${sh?.label||"—"}`;
           </Card>
         );
       })}
+      {hasMore && (
+        <button onClick={onLoadMore} style={{width:"100%",background:"rgba(255,255,255,0.04)",border:`0.5px solid ${C.border}`,borderRadius:14,padding:"14px",color:C.t2,fontSize:13,fontWeight:600,marginTop:4}}>Load older entries</button>
+      )}
       {showResendPicker && (() => {
         const from = resendFrom ? new Date(resendFrom+"T00:00:00") : null;
         const to   = resendTo   ? new Date(resendTo+"T23:59:59")   : null;
@@ -1145,18 +1205,7 @@ export default function App() {
   const [log,setLog]       = useState([]);
   const toastRef=useRef(null); const pollRef=useRef(null);
 
-  async function sendEmail(type, ticket, ts, geo, photoUrl, extraPhotos) {
-    try {
-      const res = await fetch("/api/notify-email", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ type, ticket, ts, geo, photoUrl, extraPhotos: extraPhotos||[] }),
-      });
-      const data = await res.json();
-      if (!res.ok) console.error("Email error:", data.error);
-      else console.log("Email sent:", data.id);
-    } catch(e) { console.warn("Email notify failed:", e.message); }
-  }
+
 
   async function sendWhatsApp(msg) {
     try {
@@ -1185,29 +1234,23 @@ export default function App() {
     sendWhatsApp(msg);
   }
 
-  async function loadLog(){
-    try {
-      const r = await window.storage.get(LOG_KEY, true);
-      if(r && r.value) {
-        const parsed = JSON.parse(r.value);
-        setLog(Array.isArray(parsed) ? parsed : []);
-      } else {
-        setLog([]);
-      }
-    } catch(e) {
-      console.error("loadLog error:", e.message);
-      setLog([]);
-    }
-  }
-  async function addLog(entry){const u=[entry,...log].slice(0,200);setLog(u);await window.storage.set(LOG_KEY,JSON.stringify(u), true);}
-  async function deleteLog(id){const u=log.filter(e=>e.id!==id);setLog(u);await window.storage.set(LOG_KEY,JSON.stringify(u), true);}
-  async function fixAllSampleStatuses(){
-    const u=log.map(e=>{
-      if(e.type!=="sample") return e;
-      return {...e,stageHistory:e.stageHistory?.map(sh=>({...sh,label:"Collected",stage:"collected"}))};
+  const [logLimit,setLogLimit] = useState(LOG_PAGE);
+  const [logMore,setLogMore]   = useState(false);
+  useEffect(()=>{
+    let unsub=()=>{}, alive=true;
+    migrateOldLog().then(()=>{
+      if(!alive) return;
+      const q=query(collection(_db,"bpi"),orderBy("_logTs","desc"),limit(logLimit));
+      unsub=onSnapshot(q,snap=>{setLog(snap.docs.map(d=>d.data().entry).filter(Boolean));setLogMore(snap.size>=logLimit);},async e=>{console.error("log listener:",e.message);try{const r=await window.storage.get(LOG_KEY,true);setLog(JSON.parse(r.value)||[]);}catch{/* nothing */}});
     });
-    setLog(u);
-    await window.storage.set(LOG_KEY,JSON.stringify(u),true);
+    return()=>{alive=false;unsub();};
+  },[logLimit]);
+  async function addLog(entry){setLog(l=>[entry,...l]);await setDoc(logRef(entry.id),{_logTs:Date.now(),entry});}
+  async function deleteLog(id){setLog(l=>l.filter(e=>e.id!==id));await deleteDoc(logRef(id));}
+  async function fixAllSampleStatuses(){
+    const b=writeBatch(_db);
+    log.filter(e=>e.type==="sample").forEach(e=>b.set(logRef(e.id),{entry:{...e,stageHistory:e.stageHistory?.map(sh=>({...sh,label:"Collected",stage:"collected"}))}},{merge:true}));
+    await b.commit();
     alert("All sample statuses fixed to Collected.");
   }
   async function updateLog(id,ticket,fixStage=false){
@@ -1220,15 +1263,14 @@ export default function App() {
       return updated;
     });
     setLog(u);
-    await window.storage.set(LOG_KEY,JSON.stringify(u),true);
+    const e=u.find(x=>x.id===id); if(e) await setDoc(logRef(id),{entry:e},{merge:true});
   }
-  useEffect(()=>{loadLog();pollRef.current=setInterval(loadLog,POLL_MS);return()=>clearInterval(pollRef.current);},[]);
 
   const TABS=[
     {id:"sample",icon:"🧪",label:"Sample",color:C.accent},
     {id:"truck", icon:"🚛",label:"Truck",  color:C.green},
     {id:"invoice",icon:"🧾",label:"Invoice",color:C.purple},
-    {id:"log",   icon:"📋",label:"Log",    color:C.blue,badge:log.length},
+    {id:"log",   icon:"📋",label:"Log",    color:C.blue},
   ];
 
   return (
@@ -1306,7 +1348,7 @@ export default function App() {
           {mode==="sample" && <SampleModule notify={notify} addLog={addLog}/>}
           {mode==="truck"  && <TruckModule  notify={notify} addLog={addLog}/>}
           {mode==="invoice" && <InvoiceModule notify={notify}/>}
-          {mode==="log"    && <LogModule entries={log} onDelete={deleteLog} onResendAll={true} onUpdate={updateLog} onFixAll={fixAllSampleStatuses}/>}
+          {mode==="log"    && <LogModule entries={log} onDelete={deleteLog} onResendAll={true} onUpdate={updateLog} onFixAll={fixAllSampleStatuses} hasMore={logMore} onLoadMore={()=>setLogLimit(n=>n+LOG_PAGE)}/>}
           {!mode && (
             <div style={{padding:"80px 24px",textAlign:"center",animation:"fadeUp 0.5s ease"}}>
               <img src="/bpi-logo.png" alt="Barite Processing International" style={{width:"min(240px,70vw)",height:"auto",display:"block",margin:"0 auto 28px"}}/>

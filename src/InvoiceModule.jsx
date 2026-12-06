@@ -1,11 +1,24 @@
 import { useState, useEffect, useRef } from "react";
 import { jsPDF } from "jspdf";
-import { C, Card, Field, Spinner, Pill, Divider, uploadPhoto, API_KEY } from "./App.jsx";
+import { C, Card, Field, Spinner, Pill, Divider, uploadPhoto, API_KEY, _fs } from "./App.jsx";
 import { loadImage, detectQuad, warp, enhance, canvasToJpeg, FULL } from "./docscan.js";
 
 // ─── Config ───────────────────────────────────────────────────────────────────
-const INVOICE_KEY = "bpi-invoices-v1";
-const INVOICE_POLL_MS = 5000;
+// One Firestore document per invoice ("inv-<id>" in the "bpi" collection, {_invTs, rec}).
+// The old single-document list (bpi-invoices-v1) is migrated once and kept as a backup.
+const OLD_INVOICE_KEY = "bpi-invoices-v1";
+const invRef = id => _fs.doc(_fs._db, "bpi", "inv-" + id);
+const putInvoice = r => _fs.setDoc(invRef(r.id), { _invTs: Date.parse(r.createdAt) || Date.now(), rec: r });
+async function migrateOldInvoices() {
+  try {
+    const flag = await _fs.getDoc(_fs.doc(_fs._db, "bpi", "bpi-invoices-migrated-v2"));
+    if (flag.exists()) return;
+    const old = await _fs.getDoc(_fs.doc(_fs._db, "bpi", OLD_INVOICE_KEY));
+    const arr = old.exists() ? JSON.parse(old.data().value || "[]") : [];
+    for (const r of arr) await putInvoice(r);
+    await _fs.setDoc(_fs.doc(_fs._db, "bpi", "bpi-invoices-migrated-v2"), { value: String(arr.length), updatedAt: Date.now() });
+  } catch (e) { console.warn("invoice migration:", e.message); }
+}
 const OCR_MODEL = "claude-sonnet-4-20250514";
 // BPI's ICE as confirmed, plus the older 15-digit version seen on earlier letters.
 const BPI_ICES = ["0034876800000046", "003487680000046"];
@@ -589,14 +602,18 @@ export default function InvoiceModule({ notify }) {
   const camRef = useRef(null), upRef = useRef(null);
   const photoP = useRef(null);
 
-  async function load() {
-    try { const r = await window.storage.get(INVOICE_KEY, true); const v = JSON.parse(r.value); setList(Array.isArray(v) ? v : []); }
-    catch { setList([]); }
-    setLoaded(true);
-  }
-  useEffect(() => { load(); const t = setInterval(load, INVOICE_POLL_MS); return () => clearInterval(t); }, []);
+  useEffect(() => {
+    let unsub = () => {}, alive = true;
+    migrateOldInvoices().then(() => {
+      if (!alive) return;
+      const q = _fs.query(_fs.collection(_fs._db, "bpi"), _fs.orderBy("_invTs", "desc"));
+      unsub = _fs.onSnapshot(q, snap => { setList(snap.docs.map(d => d.data().rec).filter(Boolean)); setLoaded(true); }, () => setLoaded(true));
+    });
+    return () => { alive = false; unsub(); };
+  }, []);
 
-  async function saveList(u) { setList(u); await window.storage.set(INVOICE_KEY, JSON.stringify(u), true); }
+
+
 
   function reset() {
     setState("idle"); setImg(null); setRec(null); setMore(false); setMsg(""); photoP.current = null;
@@ -659,9 +676,8 @@ export default function InvoiceModule({ notify }) {
       const r = { ...draft, id: `INV-${Date.now()}`, createdAt: new Date().toISOString(), photoUrl: photoUrl || null };
       r.issues = checkInvoice(r, list);
       // re-read latest list before writing so two phones don't overwrite each other
-      let cur = list;
-      try { const x = await window.storage.get(INVOICE_KEY, true); cur = JSON.parse(x.value) || []; } catch { /* first invoice */ }
-      await saveList([r, ...cur].slice(0, 500));
+      setList(l => [r, ...l]);
+      await putInvoice(r);
       const t = totalsOf(r);
       notify(`🧾 INVOICE RECORDED
 --------------------
@@ -684,11 +700,10 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
   }
 
   async function pdf(r) { setBusy(r.id); try { await sharePdf(r); } catch (e) { alert("PDF failed: " + e.message); } finally { setBusy(null); } }
-  async function del(id) { await saveList(list.filter(x => x.id !== id)); setConfirmDel(null); }
+  async function del(id) { setList(l => l.filter(x => x.id !== id)); setConfirmDel(null); await _fs.deleteDoc(invRef(id)); }
   async function setAllocation(id, value) {
-    let cur = list;
-    try { const x = await window.storage.get(INVOICE_KEY, true); cur = JSON.parse(x.value) || list; } catch { /* use local */ }
-    await saveList(cur.map(r => r.id === id ? { ...r, allocation: value } : r));
+    setList(l => l.map(r => r.id === id ? { ...r, allocation: value } : r));
+    await _fs.setDoc(invRef(id), { rec: { allocation: value } }, { merge: true });
   }
   const sorted = [...list].sort(byDateDesc);
 
