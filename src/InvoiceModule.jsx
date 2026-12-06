@@ -243,14 +243,9 @@ export function checkInvoice(rec, others = []) {
   (rec.doubts || []).forEach(d => issues.push(`Hard to read: ${d}, please check`));
   if (!num(rec.totalTTC) && !num(rec.totalHT)) issues.push("No amount read");
   if (!rec.invoiceDate) issues.push("No date read");
-  if (rec.docType === "bon") {
-    issues.push("Bon / receipt, not a formal invoice (no BPI ICE)");
-  } else {
+  if (rec.docType !== "bon") {
     if (!rec.invoiceNo) issues.push("No invoice number read");
     if (rec.clientName && !/barite|bpi/i.test(rec.clientName)) issues.push(`Invoice is addressed to "${rec.clientName}", not BPI`);
-    if (rec.clientICE) {
-      if (!BPI_ICES.includes(digits(rec.clientICE))) issues.push(`Client ICE on invoice (${rec.clientICE}) does not match BPI's ICE ${BPI_ICES[0]}`);
-    } else issues.push("BPI's ICE is missing from the invoice");
   }
   const dup = others.find(o => o.id !== rec.id && digits(o.invoiceNo) && digits(o.invoiceNo) === digits(rec.invoiceNo)
     && (o.supplierName || "").trim().toLowerCase() === (rec.supplierName || "").trim().toLowerCase());
@@ -347,9 +342,8 @@ export async function buildInvoicePdf(rec, imageDataUrl) {
   doc.setDrawColor(220); doc.line(M, y, W - M, y); y += 7;
 
   const t = totalsOf(rec);
-  const issues = rec.issues || [];
   // Summary band
-  doc.setFillColor(issues.length ? 255 : 236, issues.length ? 244 : 248, issues.length ? 229 : 240);
+  doc.setFillColor(242, 242, 245);
   doc.roundedRect(M, y, W - 2 * M, 22, 2, 2, "F");
   doc.setTextColor(20); doc.setFont("helvetica", "bold"); doc.setFontSize(10);
   doc.text("Summary", M + 4, y + 6);
@@ -404,14 +398,6 @@ export async function buildInvoicePdf(rec, imageDataUrl) {
   if (rec.amountInWords) {
     doc.setFont("helvetica", "italic"); doc.setFontSize(8.5); doc.setTextColor(90);
     const w = doc.splitTextToSize(latin("Arrêtée à la somme de : " + rec.amountInWords), W - 2 * M); doc.text(w, M, y + 2); y += 4.5 * w.length + 4;
-  }
-  // Checks
-  y += 2; doc.setFont("helvetica", "bold"); doc.setFontSize(9.5);
-  if (!issues.length) { doc.setTextColor(30, 140, 60); doc.text("Checks: quantities, prices, totals and BPI's ICE are consistent.", M, y); y += 6; }
-  else {
-    doc.setTextColor(200, 60, 40); doc.text(`Checks: ${issues.length} point(s) to review`, M, y); y += 5;
-    doc.setFont("helvetica", "normal"); doc.setFontSize(8.8); doc.setTextColor(60);
-    issues.forEach(s => { const w = doc.splitTextToSize(latin("- " + s), W - 2 * M); doc.text(w, M, y); y += 4.5 * w.length; });
   }
   if (rec.notes) { y += 3; doc.setTextColor(60); doc.setFontSize(8.8); const w = doc.splitTextToSize(latin("Notes: " + rec.notes), W - 2 * M); doc.text(w, M, y); }
   doc.setFontSize(7.5); doc.setTextColor(150);
@@ -472,7 +458,7 @@ function SummaryCard({ rec }) {
         <Stat label="Total TTC" value={t.ttc ? fmtQty(t.ttc) : "—"} color={C.green} />
       </div>
       {issues.length === 0
-        ? <div style={{ fontSize: 12, color: C.green, padding: "9px 12px", background: `${C.green}10`, borderRadius: 10, border: `0.5px solid ${C.green}30` }}>✓ Quantities × prices, totals{t.tva ? ", TVA" : ""} and BPI's ICE all check out</div>
+        ? <div style={{ fontSize: 12, color: C.green, padding: "9px 12px", background: `${C.green}10`, borderRadius: 10, border: `0.5px solid ${C.green}30` }}>✓ Quantities × prices and totals{t.tva ? " incl. TVA" : ""} check out</div>
         : <div style={{ fontSize: 12, color: C.accent, padding: "9px 12px", background: `${C.accent}10`, borderRadius: 10, border: `0.5px solid ${C.accent}30`, lineHeight: 1.6 }}>
             <div style={{ fontWeight: 700, marginBottom: 2 }}>⚠ {issues.length} point{issues.length > 1 ? "s" : ""} to review</div>
             {issues.map((s, i) => <div key={i}>• {s}</div>)}
