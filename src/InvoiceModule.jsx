@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { jsPDF } from "jspdf";
-import { C, Card, Field, Spinner, Pill, Divider, uploadPhoto, API_KEY, _fs } from "./App.jsx";
+import { C, Card, Field, Spinner, Pill, Divider, uploadPhoto, API_KEY, OCR_MODEL, _fs } from "./App.jsx";
 import { loadImage, detectQuad, warp, enhance, canvasToJpeg, FULL } from "./docscan.js";
 
 // ─── Config ───────────────────────────────────────────────────────────────────
@@ -19,7 +19,6 @@ async function migrateOldInvoices() {
     await _fs.setDoc(_fs.doc(_fs._db, "bpi", "bpi-invoices-migrated-v2"), { value: String(arr.length), updatedAt: Date.now() });
   } catch (e) { console.warn("invoice migration:", e.message); }
 }
-const OCR_MODEL = "claude-sonnet-4-20250514";
 // BPI's ICE as confirmed, plus the older 15-digit version seen on earlier letters.
 const BPI_ICES = ["0034876800000046", "003487680000046"];
 const TOL = 1; // MAD tolerance for arithmetic checks
