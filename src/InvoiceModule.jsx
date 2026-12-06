@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { jsPDF } from "jspdf";
 import { C, Card, Field, Spinner, Pill, Divider, uploadPhoto, API_KEY } from "./App.jsx";
+import { loadImage, detectQuad, warp, enhance, canvasToJpeg, FULL } from "./docscan.js";
 
 // ─── Config ───────────────────────────────────────────────────────────────────
 const INVOICE_KEY = "bpi-invoices-v1";
@@ -362,6 +363,62 @@ function normalise(rec) {
   };
 }
 
+// ─── Crop editor (CamScanner-style) ───────────────────────────────────────────
+function CropEditor({ src, corners, found, onChange, onAuto, onCancel, onConfirm, clean, setClean }) {
+  const box = useRef(null);
+  const drag = useRef(null);
+  const move = e => {
+    if (drag.current === null || !box.current) return;
+    const r = box.current.getBoundingClientRect();
+    const x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    const y = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
+    onChange(corners.map((c, i) => i === drag.current ? [x, y] : c));
+  };
+  const pts = corners.map(([x, y]) => `${x * 100},${y * 100}`).join(" ");
+  const btn = { background: "rgba(255,255,255,0.06)", border: `0.5px solid ${C.border}`, borderRadius: 11, padding: "10px 6px", color: C.t2, fontWeight: 600, fontSize: 12 };
+  return (
+    <Card accent={C.purple} style={{ marginBottom: 18, padding: "14px", animation: "scaleIn 0.22s ease" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
+        <div style={{ fontSize: 11, color: C.purple, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase" }}>Adjust the corners</div>
+        <button onClick={onCancel} style={{ background: "rgba(255,255,255,0.05)", border: `0.5px solid ${C.border}`, borderRadius: 9, padding: "6px 11px", fontSize: 11, color: C.t2, fontWeight: 600 }}>Cancel</button>
+      </div>
+      <div style={{ fontSize: 12, color: C.t4, marginBottom: 10, lineHeight: 1.5 }}>
+        {found ? "Page found automatically. Drag a corner if it's not exactly on the edge of the invoice." : "Couldn't find the page edges. Drag the 4 corners onto the corners of the invoice."}
+      </div>
+      <div style={{ display: "flex", justifyContent: "center", touchAction: "none", userSelect: "none" }}>
+        <div ref={box} style={{ position: "relative", display: "inline-block", lineHeight: 0 }}
+          onPointerMove={move} onPointerUp={() => (drag.current = null)} onPointerCancel={() => (drag.current = null)}>
+          <img src={src} alt="photo" draggable={false} style={{ maxWidth: "100%", maxHeight: "58vh", display: "block", borderRadius: 10 }} />
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
+            <defs><mask id="cropmask"><rect width="100" height="100" fill="white" /><polygon points={pts} fill="black" /></mask></defs>
+            <rect width="100" height="100" fill="rgba(0,0,0,0.55)" mask="url(#cropmask)" />
+            <polygon points={pts} fill="none" stroke={C.purple} strokeWidth="0.8" vectorEffect="non-scaling-stroke" style={{ strokeWidth: 2.5 }} />
+          </svg>
+          {corners.map(([x, y], i) => (
+            <div key={i}
+              onPointerDown={e => { e.preventDefault(); drag.current = i; e.currentTarget.parentElement.setPointerCapture(e.pointerId); }}
+              style={{ position: "absolute", left: `${x * 100}%`, top: `${y * 100}%`, width: 44, height: 44, marginLeft: -22, marginTop: -22, display: "flex", alignItems: "center", justifyContent: "center", cursor: "grab", touchAction: "none" }}>
+              <div style={{ width: 22, height: 22, borderRadius: "50%", background: "rgba(191,90,242,0.25)", border: `2.5px solid ${C.purple}`, boxShadow: "0 0 0 2px rgba(0,0,0,0.5)" }} />
+            </div>
+          ))}
+        </div>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginTop: 12 }}>
+        <button className="tapSm" style={btn} onClick={onAuto}>✨ Auto</button>
+        <button className="tapSm" style={btn} onClick={() => onChange(FULL.map(c => [...c]))}>⤢ Full photo</button>
+        <button className="tapSm" style={btn} onClick={() => onChange([corners[3], corners[0], corners[1], corners[2]])}>↻ Rotate</button>
+      </div>
+      <button onClick={() => setClean(!clean)} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", marginTop: 12, background: "none", border: "none", padding: "4px 2px", fontSize: 13, color: C.t2 }}>
+        <span>Clean up shadows (scan look)</span>
+        <span style={{ width: 44, height: 26, borderRadius: 13, background: clean ? C.purple : "rgba(255,255,255,0.15)", position: "relative", transition: "background 0.2s", flexShrink: 0 }}>
+          <span style={{ position: "absolute", top: 3, left: clean ? 21 : 3, width: 20, height: 20, borderRadius: "50%", background: "#fff", transition: "left 0.2s" }} />
+        </span>
+      </button>
+      <button className="tap" onClick={onConfirm} style={{ width: "100%", marginTop: 12, background: `linear-gradient(145deg,${C.purple},#9a3fd0)`, border: "none", borderRadius: 14, padding: "15px", color: "#000", fontWeight: 700, fontSize: 15, boxShadow: `0 6px 20px ${C.purple}40` }}>✓ Crop & read</button>
+    </Card>
+  );
+}
+
 // ─── Main module ──────────────────────────────────────────────────────────────
 export default function InvoiceModule({ notify }) {
   const [list, setList] = useState([]);
@@ -375,6 +432,8 @@ export default function InvoiceModule({ notify }) {
   const [open, setOpen] = useState({});
   const [busy, setBusy] = useState(null);
   const [confirmDel, setConfirmDel] = useState(null);
+  const [crop, setCrop] = useState(null); // {img, src, corners, auto, found}
+  const [clean, setClean] = useState(true);
   const camRef = useRef(null), upRef = useRef(null);
   const photoP = useRef(null);
 
@@ -387,13 +446,44 @@ export default function InvoiceModule({ notify }) {
 
   async function saveList(u) { setList(u); await window.storage.set(INVOICE_KEY, JSON.stringify(u), true); }
 
-  function reset() { setState("idle"); setImg(null); setRec(null); setMore(false); setMsg(""); photoP.current = null; }
+  function reset() {
+    setState("idle"); setImg(null); setRec(null); setMore(false); setMsg(""); photoP.current = null;
+    setCrop(c => { if (c?.src) URL.revokeObjectURL(c.src); return null; });
+  }
 
+  // Step 1: photo taken → find the page and show the corner editor
   async function handle(file) {
     if (!file) return;
-    reset(); setState("scanning"); setMsg("Preparing photo…");
+    reset(); setState("scanning"); setMsg("Finding the page…");
     try {
-      const small = await shrinkImage(file);
+      const src = URL.createObjectURL(file);
+      const im = await loadImage(src);
+      const { corners, found } = detectQuad(im);
+      setCrop({ img: im, src, corners, auto: corners.map(c => [...c]), found });
+      setState("crop");
+    } catch {
+      // detection failed: continue with the plain photo
+      readImage(await shrinkImage(file));
+    }
+  }
+
+  // Step 2: corners confirmed → straighten, clean up, then read
+  async function confirmCrop() {
+    setState("scanning"); setMsg("Straightening the page…");
+    await new Promise(r => setTimeout(r, 30)); // let the spinner paint
+    try {
+      const canvas = warp(crop.img, crop.corners, 2000);
+      if (clean) enhance(canvas);
+      const out = await canvasToJpeg(canvas, 0.85);
+      URL.revokeObjectURL(crop.src); setCrop(null);
+      readImage(out);
+    } catch (e) {
+      setState("crop"); alert("Couldn't crop: " + e.message);
+    }
+  }
+
+  async function readImage(small) {
+    try {
       setImg(small);
       photoP.current = uploadPhoto(small.blob, "supplier-invoices").catch(() => null);
       setMsg("Reading invoice…");
@@ -461,7 +551,7 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
         <>
           <Card style={{ marginBottom: 14, padding: "14px 18px" }}>
             <div style={{ fontSize: 13, color: C.purple, fontWeight: 600, marginBottom: 3 }}>Supplier Invoice</div>
-            <div style={{ fontSize: 12, color: C.t4, lineHeight: 1.6 }}>Photograph the whole invoice, flat and in good light. Quantity, price and totals are read and checked, and a PDF record is created.</div>
+            <div style={{ fontSize: 12, color: C.t4, lineHeight: 1.6 }}>Photograph the invoice in good light. The page is found, straightened and cleaned like a scanner, then quantity, price and totals are read and checked, and a PDF record is created.</div>
           </Card>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 18 }}>
             <button className="tap" onClick={() => camRef.current?.click()} style={{ background: `linear-gradient(145deg,${C.purple},#9a3fd0)`, border: "none", borderRadius: 16, padding: "17px 14px", color: "#000", fontWeight: 700, fontSize: 15, boxShadow: `0 6px 20px ${C.purple}45` }}>📷 Scan invoice</button>
@@ -469,6 +559,13 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
           </div>
           <button onClick={() => { setRec(EMPTY()); setState("error"); setMsg("Manual entry"); }} style={{ width: "100%", background: "rgba(255,255,255,0.03)", border: `0.5px solid ${C.border}`, borderRadius: 14, padding: "12px", color: C.t3, fontSize: 13, marginBottom: 18 }}>✏ Enter manually instead</button>
         </>
+      )}
+
+      {state === "crop" && crop && (
+        <CropEditor src={crop.src} corners={crop.corners} found={crop.found} clean={clean} setClean={setClean}
+          onChange={c => setCrop(p => ({ ...p, corners: c }))}
+          onAuto={() => setCrop(p => ({ ...p, corners: p.auto.map(c => [...c]) }))}
+          onCancel={reset} onConfirm={confirmCrop} />
       )}
 
       {state === "scanning" && (
@@ -482,7 +579,7 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
         <Card accent={state === "review" ? C.purple : undefined} style={{ overflow: "visible", marginBottom: 18, animation: "scaleIn 0.22s ease" }}>
           {img && (
             <div style={{ position: "relative" }}>
-              <img src={img.dataUrl} alt="invoice" style={{ width: "100%", maxHeight: 220, objectFit: "cover", objectPosition: "top", display: "block", borderRadius: "22px 22px 0 0" }} />
+              <img src={img.dataUrl} alt="invoice" onClick={() => window.open(img.dataUrl, "_blank")} style={{ width: "100%", maxHeight: 300, objectFit: "contain", background: "#fff", display: "block", borderRadius: "22px 22px 0 0" }} />
             </div>
           )}
           <div style={{ padding: "14px 18px 4px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
