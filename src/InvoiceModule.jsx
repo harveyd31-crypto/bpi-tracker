@@ -27,9 +27,18 @@ const ALLOCS = [
   { id: "agadir", label: "Agadir export", long: "Agadir export sales", color: "#30D158" },
 ];
 const allocOf = id => ALLOCS.find(a => a.id === id);
+const CATS = [
+  { id: "barite", label: "Barite", long: "Barite supply", color: "#BF5AF2" },
+  { id: "fuel", label: "Fuel", long: "Fuel", color: "#FF9F0A" },
+  { id: "hotel", label: "Hotel", long: "Hotel", color: "#64D2FF" },
+  { id: "other", label: "Other", long: "Other expense", color: "#8E8E93" },
+];
+const catOf = r => CATS.find(c => c.id === (r?.category || "barite")) || CATS[0];
+const isBarite = r => catOf(r).id === "barite";
 
-// Worked example given to the model with every scan (public/invoice-example.jpg)
+// Worked examples given to the model with every scan (public/invoice-example*.jpg)
 const EXAMPLE_JSON = {
+  category: "barite",
   supplierName: "IDIR TALHOUT",
   supplierDetails: "Artisan Cadetaf Errachidia",
   supplierAddress: "Ksar Taouz Taouz Rissani",
@@ -43,19 +52,47 @@ const EXAMPLE_JSON = {
   clientName: "STE BARITE PROCESSING INTERNATIONAL",
   clientICE: "00348780000046",
   currency: "MAD",
-  lines: [{ designation: "Livraison de barytine en roche", quantity: 500, unit: "T", unitPrice: 375, lineTotal: 187500 }],
+  lines: [{ designation: "Livraison de barytine en roche", quantity: 500, unit: "T", unitPrice: 375, priceBasis: "HT", lineTotal: 187500 }],
   totalHT: 187500,
   tva: 0,
   totalTTC: 187500,
   amountInWords: "Cent quatre vingt sept mille cinq cent dirhams 00 cts",
 };
+const EXAMPLE_FUEL_JSON = {
+  category: "fuel",
+  supplierName: "Ste Amine Station",
+  supplierDetails: "TotalEnergies",
+  supplierAddress: "Arfoud/52200",
+  supplierTaxStatus: "",
+  supplierICE: "001436867000032",
+  supplierCNSS: "8056120",
+  supplierPhone: "",
+  invoiceNo: "4635917116",
+  invoiceDate: "03/12/2026",
+  place: "Arfoud",
+  clientName: "BARITE PROCESSING INTERNATIONAL",
+  clientICE: "003487680000046",
+  currency: "MAD",
+  lines: [{ designation: "Gasoil", quantity: 531.601, unit: "L", unitPrice: 16.93, priceBasis: "TTC", lineTotal: 9000 }],
+  totalHT: 8181.82,
+  tva: 818.18,
+  totalTTC: 9000,
+  amountInWords: "Neuf mille dirhams TTC",
+};
 
-const INVOICE_PROMPT = `You read Moroccan supplier invoices (factures) written in French for BPI (Barite Processing International).
-The FIRST image is an example invoice. Its correct reading is:
+const INVOICE_PROMPT = `You read Moroccan invoices (factures) written in French for BPI (Barite Processing International).
+They are either barite supply (barytine bought from miners) or business expenses (fuel stations, hotels, anything else).
+
+FIRST image, a barite supply invoice. Correct reading:
 ${JSON.stringify(EXAMPLE_JSON)}
 
-The SECOND image is a NEW invoice. Read it the same way and return ONLY a JSON object with exactly the same keys.
+SECOND image, a fuel station invoice. Correct reading:
+${JSON.stringify(EXAMPLE_FUEL_JSON)}
+
+The THIRD image is a NEW invoice. Read it the same way and return ONLY a JSON object with exactly the same keys.
 Rules:
+- category: "barite" for barite/barytine supply, "fuel" for gasoil/essence/fuel station, "hotel" for hotel/hébergement/nuitée, otherwise "other".
+- priceBasis: "TTC" when the printed unit price includes TVA (e.g. "P.U. TTC"), otherwise "HT". lineTotal must be on the SAME basis as unitPrice (if the unit price is TTC, use the TTC line amount).
 - Numbers use French format: the comma is the decimal separator and spaces or dots group thousands ("500,000" = 500, "187 500,00" = 187500). Return quantity, unitPrice, lineTotal, totalHT, tva, totalTTC as plain JSON numbers.
 - One entry in "lines" per invoice line. If the unit is not printed and the goods are barite/barytine, use "T" (tonnes).
 - If there is no TVA line, tva = 0 and totalTTC = totalHT.
@@ -99,23 +136,28 @@ export function totalsOf(rec) {
   const lines = rec.lines || [];
   const qty = lines.reduce((a, l) => a + (num(l.quantity) || 0), 0);
   const sumLines = lines.reduce((a, l) => a + (num(l.lineTotal) ?? ((num(l.quantity) || 0) * (num(l.unitPrice) || 0))), 0);
+  const basis = lines.length && lines.every(l => l.priceBasis === "TTC") ? "TTC" : "HT";
   const ttc = num(rec.totalTTC) ?? num(rec.totalHT) ?? sumLines;
-  const ht = num(rec.totalHT) ?? sumLines;
+  const ht = num(rec.totalHT) ?? (basis === "HT" ? sumLines : ttc - (num(rec.tva) || 0));
   const units = [...new Set(lines.map(l => (l.unit || "").trim()).filter(Boolean))];
-  return { qty, unit: units.length === 1 ? units[0] : (units.length ? "mixed" : ""), ht, ttc, sumLines, avgPrice: qty ? ht / qty : null };
+  // average unit price on the basis printed on the invoice (HT for barite, often TTC at fuel stations)
+  const sumQP = lines.reduce((a, l) => a + (num(l.quantity) || 0) * (num(l.unitPrice) || 0), 0);
+  const avgPrice = qty ? (sumQP || (basis === "TTC" ? ttc : ht)) / qty : null;
+  return { qty, unit: units.length === 1 ? units[0] : (units.length ? "mixed" : ""), ht, ttc, tva: num(rec.tva) || 0, sumLines, basis, avgPrice };
 }
 
 export function checkInvoice(rec, others = []) {
   const issues = [];
   (rec.lines || []).forEach((l, i) => {
     const q = num(l.quantity), p = num(l.unitPrice), t = num(l.lineTotal);
-    if (q !== null && p !== null && t !== null && Math.abs(q * p - t) > TOL)
+    if (q !== null && p !== null && t !== null && Math.abs(q * p - t) > Math.max(TOL, Math.abs(t) * 0.002))
       issues.push(`Line ${i + 1}: ${fmtQty(q)} × ${fmtQty(p)} = ${fmtMAD(q * p)}, but the invoice says ${fmtMAD(t)}`);
   });
-  const { sumLines } = totalsOf(rec);
+  const { sumLines, basis } = totalsOf(rec);
   const ht = num(rec.totalHT), tva = num(rec.tva) || 0, ttc = num(rec.totalTTC);
-  if ((rec.lines || []).length && ht !== null && Math.abs(sumLines - ht) > TOL)
-    issues.push(`Lines add up to ${fmtMAD(sumLines)}, but total HT is ${fmtMAD(ht)}`);
+  const target = basis === "TTC" ? ttc : ht;
+  if ((rec.lines || []).length && target !== null && Math.abs(sumLines - target) > TOL)
+    issues.push(`Lines add up to ${fmtMAD(sumLines)}, but total ${basis} is ${fmtMAD(target)}`);
   if (ht !== null && ttc !== null && Math.abs(ht + tva - ttc) > TOL)
     issues.push(`HT ${fmtMAD(ht)} + TVA ${fmtMAD(tva)} ≠ TTC ${fmtMAD(ttc)}`);
   if (!rec.invoiceNo) issues.push("No invoice number read");
@@ -134,9 +176,10 @@ export function summaryText(rec) {
   const t = totalsOf(rec);
   const goods = (rec.lines || []).map(l => l.designation).filter(Boolean).join(", ") || "goods";
   const qty = t.qty ? `${fmtQty(t.qty)} ${t.unit || ""} of ${goods.toLowerCase()}` : goods.toLowerCase();
-  const price = t.avgPrice !== null && t.qty ? ` at ${fmtMAD(t.avgPrice)}/${t.unit || "unit"}` : "";
+  const price = t.avgPrice !== null && t.qty ? ` at ${fmtMAD(t.avgPrice)}/${t.unit || "unit"}${t.basis === "TTC" ? " TTC" : ""}` : "";
   const ref = [rec.invoiceNo && `facture ${rec.invoiceNo}`, rec.invoiceDate].filter(Boolean).join(", ");
-  return `${rec.supplierName || "Supplier"} invoiced BPI ${fmtMAD(t.ttc)} for ${qty}${price}${ref ? ` (${ref})` : ""}.`;
+  const vat = t.tva ? ` incl. ${fmtMAD(t.tva)} TVA` : "";
+  return `${rec.supplierName || "Supplier"} invoiced BPI ${fmtMAD(t.ttc)}${vat} for ${qty}${price}${ref ? ` (${ref})` : ""}.`;
 }
 
 // Resize a photo to max 2000px JPEG so the scan stays under the API image limit
@@ -163,7 +206,7 @@ async function urlToDataUrl(url) {
 const imgSize = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res({ w: i.naturalWidth, h: i.naturalHeight }); i.onerror = rej; i.src = src; });
 
 async function scanInvoice(b64) {
-  const ex = (await urlToDataUrl("/invoice-example.jpg")).split(",")[1];
+  const [ex, exFuel] = (await Promise.all([urlToDataUrl("/invoice-example.jpg"), urlToDataUrl("/invoice-example-fuel.jpg")])).map(u => u.split(",")[1]);
   const resp = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": API_KEY, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
@@ -171,6 +214,7 @@ async function scanInvoice(b64) {
       model: OCR_MODEL, max_tokens: 1500, messages: [{
         role: "user", content: [
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: ex } },
+          { type: "image", source: { type: "base64", media_type: "image/jpeg", data: exFuel } },
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } },
           { type: "text", text: INVOICE_PROMPT },
         ]
@@ -231,7 +275,7 @@ export async function buildInvoicePdf(rec, imageDataUrl) {
     });
     return yy;
   };
-  const y1 = col(M, "Supplier", [["Name", rec.supplierName], ["Activity", rec.supplierDetails], ["Address", rec.supplierAddress], ["Tax status", rec.supplierTaxStatus], ["ICE", rec.supplierICE], ["CNSS", rec.supplierCNSS], ["Phone", rec.supplierPhone]]);
+  const y1 = col(M, "Supplier", [["Type", catOf(rec).long], ["Name", rec.supplierName], ["Activity", rec.supplierDetails], ["Address", rec.supplierAddress], ["Tax status", rec.supplierTaxStatus], ["ICE", rec.supplierICE], ["CNSS", rec.supplierCNSS], ["Phone", rec.supplierPhone]]);
   const y2 = col(W / 2 + 4, "Invoice", [["Facture N°", rec.invoiceNo], ["Date", rec.invoiceDate], ["Place", rec.place], ["Client", rec.clientName], ["Client ICE", rec.clientICE], ["Allocation", allocOf(rec.allocation)?.long || "Not assigned"]]);
   y = Math.max(y1, y2) + 5;
 
@@ -242,8 +286,9 @@ export async function buildInvoicePdf(rec, imageDataUrl) {
   doc.text("Désignation", cols[0] + 2, y + 4.8);
   doc.text("Qté", cols[2] - 2, y + 4.8, { align: "right" });
   doc.text("Unité", cols[2] + 2, y + 4.8);
-  doc.text("P.U. (MAD)", cols[3] + 26, y + 4.8, { align: "right" });
-  doc.text("Total (MAD)", cols[4] - 2, y + 4.8, { align: "right" });
+  const ttcB = totalsOf(rec).basis === "TTC";
+  doc.text(ttcB ? "P.U. TTC" : "P.U. (MAD)", cols[3] + 26, y + 4.8, { align: "right" });
+  doc.text(ttcB ? "Total TTC" : "Total (MAD)", cols[4] - 2, y + 4.8, { align: "right" });
   y += 7; doc.setTextColor(20); doc.setFont("helvetica", "normal");
   (rec.lines || []).forEach((l, i) => {
     const d = doc.splitTextToSize(latin(l.designation || "-"), 78);
@@ -331,11 +376,11 @@ function SummaryCard({ rec }) {
       <div style={{ fontSize: 13.5, color: C.t1, lineHeight: 1.55, marginBottom: 12 }}>{summaryText(rec)}</div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 12 }}>
         <Stat label="Quantity" value={t.qty ? `${fmtQty(t.qty)} ${t.unit}` : "—"} />
-        <Stat label={`Price / ${t.unit || "unit"}`} value={t.avgPrice !== null && t.qty ? fmtQty(Math.round(t.avgPrice * 100) / 100) : "—"} />
+        <Stat label={`Price / ${t.unit || "unit"}${t.basis === "TTC" ? " TTC" : ""}`} value={t.avgPrice !== null && t.qty ? fmtQty(Math.round(t.avgPrice * 100) / 100) : "—"} />
         <Stat label="Total TTC" value={t.ttc ? fmtQty(t.ttc) : "—"} color={C.green} />
       </div>
       {issues.length === 0
-        ? <div style={{ fontSize: 12, color: C.green, padding: "9px 12px", background: `${C.green}10`, borderRadius: 10, border: `0.5px solid ${C.green}30` }}>✓ Quantities × prices, totals and BPI's ICE all check out</div>
+        ? <div style={{ fontSize: 12, color: C.green, padding: "9px 12px", background: `${C.green}10`, borderRadius: 10, border: `0.5px solid ${C.green}30` }}>✓ Quantities × prices, totals{t.tva ? ", TVA" : ""} and BPI's ICE all check out</div>
         : <div style={{ fontSize: 12, color: C.accent, padding: "9px 12px", background: `${C.accent}10`, borderRadius: 10, border: `0.5px solid ${C.accent}30`, lineHeight: 1.6 }}>
             <div style={{ fontWeight: 700, marginBottom: 2 }}>⚠ {issues.length} point{issues.length > 1 ? "s" : ""} to review</div>
             {issues.map((s, i) => <div key={i}>• {s}</div>)}
@@ -350,25 +395,29 @@ function LinesEditor({ lines, onChange }) {
     <div>
       {lines.map((l, i) => {
         const q = num(l.quantity), p = num(l.unitPrice), t = num(l.lineTotal);
-        const bad = q !== null && p !== null && t !== null && Math.abs(q * p - t) > TOL;
+        const bad = q !== null && p !== null && t !== null && Math.abs(q * p - t) > Math.max(TOL, Math.abs(t) * 0.002);
+        const ttcBasis = l.priceBasis === "TTC";
         return (
           <div key={i} style={{ padding: "12px", marginBottom: 8, borderRadius: 14, background: "rgba(255,255,255,0.03)", border: `0.5px solid ${bad ? C.red + "60" : C.border}` }}>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
-              <span style={{ fontSize: 10, color: C.t4, fontWeight: 700, letterSpacing: "0.07em" }}>LINE {i + 1}</span>
+              <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ fontSize: 10, color: C.t4, fontWeight: 700, letterSpacing: "0.07em" }}>LINE {i + 1}</span>
+                <button onClick={() => set(i, "priceBasis", ttcBasis ? "HT" : "TTC")} style={{ background: "rgba(255,255,255,0.06)", border: `0.5px solid ${C.border}`, borderRadius: 7, padding: "2px 8px", fontSize: 10, fontWeight: 700, color: C.t2 }}>Prices {ttcBasis ? "TTC" : "HT"}</button>
+              </span>
               {lines.length > 1 && <button onClick={() => onChange(lines.filter((_, j) => j !== i))} style={{ background: "none", border: "none", color: C.red, fontSize: 12, fontWeight: 600 }}>Remove</button>}
             </div>
             <Field label="Désignation" value={l.designation} onChange={e => set(i, "designation", e.target.value)} highlight />
             <div style={{ display: "grid", gridTemplateColumns: "1.1fr 0.6fr 1fr 1.2fr", gap: 8, marginTop: 10 }}>
               <Field label="Qté" value={l.quantity ?? ""} onChange={e => set(i, "quantity", e.target.value)} highlight big />
               <Field label="Unité" value={l.unit} onChange={e => set(i, "unit", e.target.value)} />
-              <Field label="P.U." value={l.unitPrice ?? ""} onChange={e => set(i, "unitPrice", e.target.value)} highlight big />
-              <Field label="Total" value={l.lineTotal ?? ""} onChange={e => set(i, "lineTotal", e.target.value)} highlight big />
+              <Field label={ttcBasis ? "P.U. TTC" : "P.U."} value={l.unitPrice ?? ""} onChange={e => set(i, "unitPrice", e.target.value)} highlight big />
+              <Field label={ttcBasis ? "Total TTC" : "Total"} value={l.lineTotal ?? ""} onChange={e => set(i, "lineTotal", e.target.value)} highlight big />
             </div>
             {bad && <div style={{ fontSize: 11, color: C.red, marginTop: 7 }}>{fmtQty(q)} × {fmtQty(p)} = {fmtQty(q * p)}, not {fmtQty(t)}</div>}
           </div>
         );
       })}
-      <button className="tapSm" onClick={() => onChange([...lines, { designation: "", quantity: "", unit: "T", unitPrice: "", lineTotal: "" }])}
+      <button className="tapSm" onClick={() => onChange([...lines, { designation: "", quantity: "", unit: lines[0]?.unit || "T", unitPrice: "", priceBasis: lines[0]?.priceBasis || "HT", lineTotal: "" }])}
         style={{ width: "100%", background: "rgba(255,255,255,0.03)", border: `0.5px dashed ${C.borderStrong}`, borderRadius: 12, padding: "10px", color: C.t3, fontSize: 12, fontWeight: 600 }}>+ Add line</button>
     </div>
   );
@@ -400,6 +449,18 @@ function AllocPicker({ value, onChange }) {
   );
 }
 
+function CategoryPicker({ value, onChange }) {
+  const cur = value || "barite";
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 6 }}>
+      {CATS.map(c => {
+        const on = cur === c.id;
+        return <button key={c.id} className="tapSm" onClick={e => { e.stopPropagation(); onChange(c.id); }} style={{ background: on ? c.color : "rgba(255,255,255,0.04)", border: on ? "none" : `0.5px solid ${C.border}`, borderRadius: 10, padding: "10px 4px", color: on ? "#000" : C.t2, fontWeight: 700, fontSize: 12 }}>{c.label}</button>;
+      })}
+    </div>
+  );
+}
+
 // ─── Dashboard ────────────────────────────────────────────────────────────────
 const PERIODS = [["month", "This month"], ["3m", "3 months"], ["year", "This year"], ["all", "All"]];
 function Chips({ items, value, onChange, colorOf }) {
@@ -416,19 +477,23 @@ const H = ({ children }) => <div style={{ fontSize: 10, color: C.t4, letterSpaci
 const r2 = n => Math.round(n * 100) / 100;
 
 function aggregate(recs) {
-  const a = { n: 0, qty: 0, ht: 0, ttc: 0, min: null, max: null, last: null, review: 0 };
+  const a = { n: 0, qty: 0, ht: 0, ttc: 0, tva: 0, min: null, max: null, last: null, review: 0, units: new Set() };
   recs.forEach(r => {
     const t = totalsOf(r);
-    a.n++; a.qty += t.qty; a.ht += t.ht || 0; a.ttc += t.ttc || 0;
+    a.n++; a.qty += t.qty; a.ht += t.ht || 0; a.ttc += t.ttc || 0; a.tva += t.tva || 0; if (t.unit) a.units.add(t.unit);
     if ((r.issues || []).length) a.review++;
     (r.lines || []).forEach(l => { const p = num(l.unitPrice); if (p) { a.min = a.min === null ? p : Math.min(a.min, p); a.max = a.max === null ? p : Math.max(a.max, p); } });
     const d = recDate(r); if (!a.last || d > a.last) a.last = d;
   });
   a.avg = a.qty ? a.ht / a.qty : null;
+  a.unit = a.units.size === 1 ? [...a.units][0] : "";
   return a;
 }
 
-function InvoiceDashboard({ list, onBack }) {
+function InvoiceDashboard({ list: all, onBack }) {
+  const [kind, setKind] = useState("barite");
+  const isExp = kind === "expenses";
+  const list = all.filter(r => isExp ? !isBarite(r) : isBarite(r));
   const [period, setPeriod] = useState("month");
   const [alloc, setAlloc] = useState("all");
   const now = new Date();
@@ -444,30 +509,44 @@ function InvoiceDashboard({ list, onBack }) {
     recs.forEach(r => { const k = keyFn(r); (m[k] = m[k] || []).push(r); });
     return Object.entries(m).map(([k, rs]) => [k, aggregate(rs)]);
   };
-  const suppliers = group(r => (r.supplierName || "—").trim().toUpperCase()).sort((a, b) => b[1].ht - a[1].ht);
+  const suppliers = group(r => (r.supplierName || "—").trim().toUpperCase()).sort((a, b) => b[1].ttc - a[1].ttc);
+  const catRows = CATS.filter(c => c.id !== "barite").map(c => [c, aggregate(recs.filter(r => catOf(r).id === c.id))]).filter(([, a]) => a.n);
   const allocRows = [...ALLOCS.map(a => [a.id, a.long, a.color]), ["none", "Not assigned", C.t3]]
     .map(([id, label, color]) => [label, color, aggregate(inPeriod.filter(r => id === "none" ? !allocOf(r.allocation) : r.allocation === id))])
     .filter(([, , a]) => a.n);
   const months = group(r => { const d = recDate(r); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; }).sort((a, b) => b[0].localeCompare(a[0])).slice(0, 12);
-  const maxSupHt = Math.max(1, ...suppliers.map(([, a]) => a.ht)), maxMonth = Math.max(1, ...months.map(([, a]) => a.ht));
+  const maxSupHt = Math.max(1, ...suppliers.map(([, a]) => a.ttc)), maxMonth = Math.max(1, ...months.map(([, a]) => a.ttc));
   const unassigned = inPeriod.filter(r => !allocOf(r.allocation)).length;
 
   return (
     <div style={{ animation: "fadeUp 0.3s ease" }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
         <button onClick={onBack} style={{ background: "rgba(255,255,255,0.05)", border: `0.5px solid ${C.border}`, borderRadius: 10, padding: "8px 13px", color: C.t2, fontWeight: 600, fontSize: 13 }}>‹ Invoices</button>
-        <div style={{ fontSize: 17, fontWeight: 700, color: C.t1, letterSpacing: "-0.02em" }}>Purchases</div>
+        <div style={{ display: "flex", background: "rgba(255,255,255,0.05)", borderRadius: 11, padding: 3, border: `0.5px solid ${C.border}` }}>
+          {[["barite", "Barite"], ["expenses", "Expenses"]].map(([id, label]) => (
+            <button key={id} onClick={() => setKind(id)} style={{ background: kind === id ? (id === "barite" ? C.purple : C.accent) : "transparent", border: "none", borderRadius: 9, padding: "7px 14px", color: kind === id ? "#000" : C.t3, fontWeight: 700, fontSize: 13 }}>{label}</button>
+          ))}
+        </div>
       </div>
       <Chips items={PERIODS} value={period} onChange={setPeriod} />
       <div style={{ height: 8 }} />
       <Chips items={[["all", "All"], ...ALLOCS.map(a => [a.id, a.label]), ["none", "Not assigned"]]} value={alloc} onChange={setAlloc} colorOf={id => allocOf(id)?.color || (id === "none" ? C.accent : C.t1)} />
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 14 }}>
-        <Stat label="Quantity (T)" value={fmtQty(r2(tot.qty))} />
-        <Stat label="Avg price HT / T" value={tot.avg !== null ? fmtQty(r2(tot.avg)) : "—"} />
-        <Stat label="Total TTC (MAD)" value={fmtQty(Math.round(tot.ttc))} color={C.green} />
-        <Stat label="Invoices" value={tot.n} />
-      </div>
+      {isExp ? (
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 14 }}>
+          <Stat label="Total TTC (MAD)" value={fmtQty(Math.round(tot.ttc))} color={C.accent} />
+          <Stat label="TVA (MAD)" value={fmtQty(r2(tot.tva))} />
+          <Stat label="Total HT (MAD)" value={fmtQty(Math.round(tot.ht))} />
+          <Stat label="Invoices" value={tot.n} />
+        </div>
+      ) : (
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 14 }}>
+          <Stat label="Quantity (T)" value={fmtQty(r2(tot.qty))} />
+          <Stat label="Avg price HT / T" value={tot.avg !== null ? fmtQty(r2(tot.avg)) : "—"} />
+          <Stat label="Total TTC (MAD)" value={fmtQty(Math.round(tot.ttc))} color={C.green} />
+          <Stat label="Invoices" value={tot.n} />
+        </div>
+      )}
       {(tot.review > 0 || unassigned > 0) && (
         <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
           {tot.review > 0 && <Pill label={`${tot.review} to review`} color={C.accent} />}
@@ -476,25 +555,34 @@ function InvoiceDashboard({ list, onBack }) {
       )}
 
       {recs.length === 0 ? <div style={{ textAlign: "center", color: C.t4, fontSize: 13, padding: "40px 0" }}>No invoices for this selection</div> : (<>
+        {isExp && catRows.length > 0 && <><H>By type</H>
+          <Card style={{ padding: "4px 14px" }}>
+            {catRows.map(([c, a], i) => (
+              <div key={c.id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 0", borderTop: i ? `0.5px solid ${C.border}` : "none" }}>
+                <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600, color: C.t1 }}><span style={{ width: 8, height: 8, borderRadius: "50%", background: c.color }} />{c.long} <span style={{ color: C.t4, fontWeight: 400 }}>· {a.n}</span></span>
+                <span style={{ fontSize: 12, color: C.t3, textAlign: "right" }}>{a.unit ? <>{fmtQty(r2(a.qty))} {a.unit} · </> : ""}<b style={{ color: C.accent }}>{fmtQty(Math.round(a.ttc))} MAD</b></span>
+              </div>
+            ))}
+          </Card></>}
         <H>By supplier</H>
         <Card style={{ padding: "4px 14px" }}>
           {suppliers.map(([name, a], i) => (
             <div key={name} style={{ padding: "12px 0", borderTop: i ? `0.5px solid ${C.border}` : "none" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
                 <span style={{ fontSize: 14, fontWeight: 700, color: C.t1 }}>{name}</span>
-                <span style={{ fontSize: 14, fontWeight: 700, color: C.green }}>{fmtQty(Math.round(a.ttc))}</span>
+                <span style={{ fontSize: 14, fontWeight: 700, color: isExp ? C.accent : C.green }}>{fmtQty(Math.round(a.ttc))}</span>
               </div>
               <div style={{ height: 5, borderRadius: 3, background: "rgba(255,255,255,0.06)", margin: "7px 0" }}>
-                <div style={{ width: `${(a.ht / maxSupHt) * 100}%`, height: "100%", borderRadius: 3, background: C.purple }} />
+                <div style={{ width: `${(a.ttc / maxSupHt) * 100}%`, height: "100%", borderRadius: 3, background: isExp ? C.accent : C.purple }} />
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", fontSize: 11.5, color: C.t3, gap: 6 }}>
-                <span><b style={{ color: C.t1 }}>{fmtQty(r2(a.qty))}</b> T</span>
-                <span>avg <b style={{ color: C.t1 }}>{a.avg !== null ? fmtQty(r2(a.avg)) : "—"}</b></span>
+                <span>{a.unit ? <><b style={{ color: C.t1 }}>{fmtQty(r2(a.qty))}</b> {a.unit}</> : ""}</span>
+                <span>{isExp ? (a.tva ? <>TVA <b style={{ color: C.t1 }}>{fmtQty(r2(a.tva))}</b></> : "") : <>avg <b style={{ color: C.t1 }}>{a.avg !== null ? fmtQty(r2(a.avg)) : "—"}</b></>}</span>
                 <span style={{ textAlign: "right" }}>{a.n} inv.</span>
               </div>
               <div style={{ fontSize: 11, color: C.t4, marginTop: 3 }}>
-                {a.min !== null && (a.min === a.max ? `${fmtQty(a.min)} MAD/T` : `${fmtQty(a.min)}–${fmtQty(a.max)} MAD/T`)}
-                {a.last && ` · last ${a.last.toLocaleDateString("en-GB")}`}
+                {!isExp && a.min !== null && (a.min === a.max ? `${fmtQty(a.min)} MAD/T` : `${fmtQty(a.min)}–${fmtQty(a.max)} MAD/T`)}
+                {a.last && `${!isExp && a.min !== null ? " · " : ""}last ${a.last.toLocaleDateString("en-GB")}`}
               </div>
             </div>
           ))}
@@ -505,7 +593,7 @@ function InvoiceDashboard({ list, onBack }) {
             {allocRows.map(([label, color, a], i) => (
               <div key={label} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", padding: "12px 0", borderTop: i ? `0.5px solid ${C.border}` : "none" }}>
                 <span style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, fontWeight: 600, color: C.t1 }}><span style={{ width: 8, height: 8, borderRadius: "50%", background: color }} />{label}</span>
-                <span style={{ fontSize: 12, color: C.t3, textAlign: "right" }}><b style={{ color: C.t1 }}>{fmtQty(r2(a.qty))} T</b> · avg {a.avg !== null ? fmtQty(r2(a.avg)) : "—"}<br />{fmtQty(Math.round(a.ttc))} MAD</span>
+                <span style={{ fontSize: 12, color: C.t3, textAlign: "right" }}>{isExp ? <b style={{ color: C.t1 }}>{fmtQty(Math.round(a.ttc))} MAD</b> : <><b style={{ color: C.t1 }}>{fmtQty(r2(a.qty))} T</b> · avg {a.avg !== null ? fmtQty(r2(a.avg)) : "—"}<br />{fmtQty(Math.round(a.ttc))} MAD</>}</span>
               </div>
             ))}
           </Card></>}
@@ -516,10 +604,10 @@ function InvoiceDashboard({ list, onBack }) {
             <div key={m} style={{ padding: "10px 0", borderTop: i ? `0.5px solid ${C.border}` : "none" }}>
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12.5 }}>
                 <span style={{ color: C.t1, fontWeight: 600 }}>{new Date(m + "-01").toLocaleString("en-GB", { month: "short", year: "numeric" })}</span>
-                <span style={{ color: C.t3 }}>{fmtQty(r2(a.qty))} T · avg {a.avg !== null ? fmtQty(r2(a.avg)) : "—"} · <b style={{ color: C.green }}>{fmtQty(Math.round(a.ttc))}</b></span>
+                <span style={{ color: C.t3 }}>{isExp ? `${a.n} inv. · ` : `${fmtQty(r2(a.qty))} T · avg ${a.avg !== null ? fmtQty(r2(a.avg)) : "—"} · `}<b style={{ color: isExp ? C.accent : C.green }}>{fmtQty(Math.round(a.ttc))}</b></span>
               </div>
               <div style={{ height: 5, borderRadius: 3, background: "rgba(255,255,255,0.06)", marginTop: 6 }}>
-                <div style={{ width: `${(a.ht / maxMonth) * 100}%`, height: "100%", borderRadius: 3, background: C.green }} />
+                <div style={{ width: `${(a.ttc / maxMonth) * 100}%`, height: "100%", borderRadius: 3, background: isExp ? C.accent : C.green }} />
               </div>
             </div>
           ))}
@@ -685,6 +773,7 @@ Facture:     ${r.invoiceNo || "—"} · ${r.invoiceDate || "—"}
 Quantité:    ${t.qty ? fmtQty(t.qty) + " " + t.unit : "—"}
 Prix unit.:  ${t.avgPrice !== null && t.qty ? fmtMAD(t.avgPrice) : "—"}
 Total TTC:   ${fmtMAD(t.ttc)}
+Type:        ${catOf(r).long}
 Affectation: ${allocOf(r.allocation)?.long || "—"}
 --------------------
 ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Checks OK"}`);
@@ -696,6 +785,10 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
 
   async function pdf(r) { setBusy(r.id); try { await sharePdf(r); } catch (e) { alert("PDF failed: " + e.message); } finally { setBusy(null); } }
   async function del(id) { setList(l => l.filter(x => x.id !== id)); setConfirmDel(null); await _fs.deleteDoc(invRef(id)); }
+  async function setField(id, key, value) {
+    setList(l => l.map(r => r.id === id ? { ...r, [key]: value } : r));
+    await _fs.setDoc(invRef(id), { rec: { [key]: value } }, { merge: true });
+  }
   async function setAllocation(id, value) {
     setList(l => l.map(r => r.id === id ? { ...r, allocation: value } : r));
     await _fs.setDoc(invRef(id), { rec: { allocation: value } }, { merge: true });
@@ -706,8 +799,10 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
   const now = new Date();
   const monthRecs = list.filter(r => { const d = parseDate(r.invoiceDate) || new Date(r.createdAt); return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear(); });
   const bySupplier = {};
-  monthRecs.forEach(r => { const k = r.supplierName || "—"; const t = totalsOf(r); bySupplier[k] = bySupplier[k] || { n: 0, qty: 0, ttc: 0, unit: t.unit }; bySupplier[k].n++; bySupplier[k].qty += t.qty; bySupplier[k].ttc += t.ttc || 0; });
-  const mQty = monthRecs.reduce((a, r) => a + totalsOf(r).qty, 0), mTtc = monthRecs.reduce((a, r) => a + (totalsOf(r).ttc || 0), 0);
+  monthRecs.filter(isBarite).forEach(r => { const k = r.supplierName || "—"; const t = totalsOf(r); bySupplier[k] = bySupplier[k] || { n: 0, qty: 0, ttc: 0, unit: t.unit }; bySupplier[k].n++; bySupplier[k].qty += t.qty; bySupplier[k].ttc += t.ttc || 0; });
+  const mBar = monthRecs.filter(isBarite), mExp = monthRecs.filter(r => !isBarite(r));
+  const mQty = mBar.reduce((a, r) => a + totalsOf(r).qty, 0), mTtc = mBar.reduce((a, r) => a + (totalsOf(r).ttc || 0), 0);
+  const mExpTtc = mExp.reduce((a, r) => a + (totalsOf(r).ttc || 0), 0);
 
   const set = (k, v) => setRec(p => ({ ...p, [k]: v }));
 
@@ -755,6 +850,7 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
           </div>
           {state === "error" && msg !== "Manual entry" && <div style={{ padding: "4px 18px", fontSize: 12, color: C.accent }}>{msg}</div>}
 
+          <div style={{ padding: "10px 18px 0" }}><CategoryPicker value={rec.category} onChange={v => set("category", v)} /></div>
           <div style={{ padding: "12px 18px" }}><SummaryCard rec={{ ...draft, issues: draftIssues }} /></div>
           <Divider />
           <div style={{ padding: "14px 18px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
@@ -795,9 +891,9 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
             <div style={{ fontSize: 12, color: C.purple, fontWeight: 700 }}>Dashboard ›</div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: Object.keys(bySupplier).length ? 12 : 0 }}>
-            <Stat label="Invoices" value={monthRecs.length} />
-            <Stat label="Quantity" value={fmtQty(Math.round(mQty * 1000) / 1000)} />
-            <Stat label="MAD TTC" value={fmtQty(Math.round(mTtc))} color={C.green} />
+            <Stat label="Barite (T)" value={fmtQty(Math.round(mQty * 1000) / 1000)} />
+            <Stat label="Barite MAD" value={fmtQty(Math.round(mTtc))} color={C.green} />
+            <Stat label="Expenses MAD" value={fmtQty(Math.round(mExpTtc))} color={C.accent} />
           </div>
           {Object.entries(bySupplier).sort((a, b) => b[1].ttc - a[1].ttc).map(([k, v]) => (
             <div key={k} style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: C.t2, padding: "6px 0", borderTop: `0.5px solid ${C.border}` }}>
@@ -816,7 +912,7 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
             <div onClick={() => setOpen(o => ({ ...o, [r.id]: !o[r.id] }))} style={{ padding: "14px 16px", cursor: "pointer" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5 }}>
                 <div style={{ display: "flex", gap: 6 }}>
-                  <Pill label="INVOICE" color={C.purple} small />
+                  <Pill label={isBarite(r) ? "INVOICE" : catOf(r).label} color={catOf(r).color} small />
                   {n ? <Pill label={`${n} to review`} color={C.accent} small /> : <Pill label="checked" color={C.green} small />}
                   {allocOf(r.allocation) && <Pill label={allocOf(r.allocation).label} color={allocOf(r.allocation).color} small />}
                 </div>
@@ -829,6 +925,8 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
               <div style={{ padding: "0 16px 14px", animation: "fadeUp 0.2s ease" }}>
                 <Divider style={{ marginBottom: 12 }} />
                 <SummaryCard rec={r} />
+                <div style={{ fontSize: 10, fontWeight: 700, color: C.t4, letterSpacing: "0.07em", textTransform: "uppercase", margin: "14px 0 6px 2px" }}>Type</div>
+                <CategoryPicker value={r.category} onChange={v => setField(r.id, "category", v)} />
                 <div style={{ fontSize: 10, fontWeight: 700, color: C.t4, letterSpacing: "0.07em", textTransform: "uppercase", margin: "14px 0 6px 2px" }}>Allocation</div>
                 <AllocPicker value={r.allocation} onChange={v => setAllocation(r.id, v)} />
                 <div style={{ display: "grid", gridTemplateColumns: r.photoUrl ? "1fr 1fr 0.8fr" : "1fr 0.8fr", gap: 8, marginTop: 12 }}>
@@ -851,7 +949,8 @@ function EMPTY() {
   return {
     supplierName: "", supplierDetails: "", supplierAddress: "", supplierTaxStatus: "", supplierICE: "", supplierCNSS: "", supplierPhone: "",
     invoiceNo: "", invoiceDate: "", place: "", clientName: "", clientICE: "", currency: "MAD",
-    lines: [{ designation: "", quantity: "", unit: "T", unitPrice: "", lineTotal: "" }],
+    category: "barite",
+    lines: [{ designation: "", quantity: "", unit: "T", unitPrice: "", priceBasis: "HT", lineTotal: "" }],
     totalHT: "", tva: "", totalTTC: "", amountInWords: "", notes: "", allocation: "",
   };
 }
