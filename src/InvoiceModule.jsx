@@ -688,12 +688,8 @@ Total TTC:   ${fmtMAD(t.ttc)}
 Affectation: ${allocOf(r.allocation)?.long || "—"}
 --------------------
 ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Checks OK"}`);
-      if (!photoUrl) alert("Saved, but the photo upload failed, so the PDF will only have page 1. You can delete and rescan to attach it.");
-      const keepImg = img?.dataUrl;
-      setOpen({ [r.id]: true });
+      if (!photoUrl) alert("Saved, but the photo upload failed. Delete and rescan to attach it.");
       reset();
-      setBusy(r.id);
-      try { await sharePdf(r, keepImg); } finally { setBusy(null); }
     } catch (e) { alert("Error saving: " + e.message); }
     finally { setSaving(false); }
   }
@@ -785,7 +781,7 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
           </div>
           <div style={{ padding: "4px 18px 18px" }}>
             <button className="tap" onClick={save} disabled={saving} style={{ width: "100%", background: saving ? "rgba(255,255,255,0.05)" : `linear-gradient(145deg,${C.green},#25a145)`, border: "none", borderRadius: 14, padding: "16px", color: saving ? C.t3 : "#000", fontWeight: 700, fontSize: 15, display: "flex", alignItems: "center", justifyContent: "center", gap: 10, boxShadow: saving ? "none" : `0 6px 20px ${C.green}38` }}>
-              {saving ? <><Spinner size={16} color={C.t3} /> Saving…</> : "✓ Save & create PDF"}
+              {saving ? <><Spinner size={16} color={C.t3} /> Saving…</> : "✓ Save"}
             </button>
           </div>
         </Card>
