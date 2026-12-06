@@ -382,9 +382,6 @@ function CropEditor({ src, corners, found, onChange, onAuto, onCancel, onConfirm
         <div style={{ fontSize: 11, color: C.purple, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase" }}>Adjust the corners</div>
         <button onClick={onCancel} style={{ background: "rgba(255,255,255,0.05)", border: `0.5px solid ${C.border}`, borderRadius: 9, padding: "6px 11px", fontSize: 11, color: C.t2, fontWeight: 600 }}>Cancel</button>
       </div>
-      <div style={{ fontSize: 12, color: C.t4, marginBottom: 10, lineHeight: 1.5 }}>
-        {found ? "Page found automatically. Drag a corner if it's not exactly on the edge of the invoice." : "Couldn't find the page edges. Drag the 4 corners onto the corners of the invoice."}
-      </div>
       <div style={{ display: "flex", justifyContent: "center", touchAction: "none", userSelect: "none" }}>
         <div ref={box} style={{ position: "relative", display: "inline-block", lineHeight: 0 }}
           onPointerMove={move} onPointerUp={() => (drag.current = null)} onPointerCancel={() => (drag.current = null)}>
@@ -549,10 +546,6 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
 
       {state === "idle" && (
         <>
-          <Card style={{ marginBottom: 14, padding: "14px 18px" }}>
-            <div style={{ fontSize: 13, color: C.purple, fontWeight: 600, marginBottom: 3 }}>Supplier Invoice</div>
-            <div style={{ fontSize: 12, color: C.t4, lineHeight: 1.6 }}>Photograph the invoice in good light. The page is found, straightened and cleaned like a scanner, then quantity, price and totals are read and checked, and a PDF record is created.</div>
-          </Card>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 18 }}>
             <button className="tap" onClick={() => camRef.current?.click()} style={{ background: `linear-gradient(145deg,${C.purple},#9a3fd0)`, border: "none", borderRadius: 16, padding: "17px 14px", color: "#000", fontWeight: 700, fontSize: 15, boxShadow: `0 6px 20px ${C.purple}45` }}>📷 Scan invoice</button>
             <button className="tap" onClick={() => upRef.current?.click()} style={{ background: "rgba(255,255,255,0.06)", border: `0.5px solid ${C.borderStrong}`, borderRadius: 16, padding: "17px 14px", color: C.t1, fontWeight: 600, fontSize: 15 }}>🖼 Upload</button>
@@ -637,7 +630,6 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
       )}
 
       {/* Records */}
-      {state === "idle" && loaded && list.length === 0 && <div style={{ textAlign: "center", fontSize: 13, color: C.t4, padding: "20px 0" }}>Scanned invoices will appear here</div>}
       {state === "idle" && list.map(r => {
         const t = totalsOf(r), isOpen = open[r.id], n = (r.issues || []).length;
         return (
