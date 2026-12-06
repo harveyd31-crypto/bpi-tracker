@@ -1,0 +1,586 @@
+import { useState, useEffect, useRef } from "react";
+import { jsPDF } from "jspdf";
+import { C, Card, Field, Spinner, Pill, Divider, uploadPhoto, API_KEY } from "./App.jsx";
+
+// ─── Config ───────────────────────────────────────────────────────────────────
+const INVOICE_KEY = "bpi-invoices-v1";
+const INVOICE_POLL_MS = 5000;
+const OCR_MODEL = "claude-sonnet-4-20250514";
+// BPI's ICE as confirmed, plus the older 15-digit version seen on earlier letters.
+const BPI_ICES = ["0034876800000046", "003487680000046"];
+const TOL = 1; // MAD tolerance for arithmetic checks
+
+// Worked example given to the model with every scan (public/invoice-example.jpg)
+const EXAMPLE_JSON = {
+  supplierName: "IDIR TALHOUT",
+  supplierDetails: "Artisan Cadetaf Errachidia",
+  supplierAddress: "Ksar Taouz Taouz Rissani",
+  supplierTaxStatus: "Non assujetti à la TVA",
+  supplierICE: "",
+  supplierCNSS: "1466730",
+  supplierPhone: "0666470212",
+  invoiceNo: "12/2026",
+  invoiceDate: "04/12/2026",
+  place: "Rissani",
+  clientName: "STE BARITE PROCESSING INTERNATIONAL",
+  clientICE: "00348780000046",
+  currency: "MAD",
+  lines: [{ designation: "Livraison de barytine en roche", quantity: 500, unit: "T", unitPrice: 375, lineTotal: 187500 }],
+  totalHT: 187500,
+  tva: 0,
+  totalTTC: 187500,
+  amountInWords: "Cent quatre vingt sept mille cinq cent dirhams 00 cts",
+};
+
+const INVOICE_PROMPT = `You read Moroccan supplier invoices (factures) written in French for BPI (Barite Processing International).
+The FIRST image is an example invoice. Its correct reading is:
+${JSON.stringify(EXAMPLE_JSON)}
+
+The SECOND image is a NEW invoice. Read it the same way and return ONLY a JSON object with exactly the same keys.
+Rules:
+- Numbers use French format: the comma is the decimal separator and spaces or dots group thousands ("500,000" = 500, "187 500,00" = 187500). Return quantity, unitPrice, lineTotal, totalHT, tva, totalTTC as plain JSON numbers.
+- One entry in "lines" per invoice line. If the unit is not printed and the goods are barite/barytine, use "T" (tonnes).
+- If there is no TVA line, tva = 0 and totalTTC = totalHT.
+- Copy invoiceNo, dates, ICE, CNSS and phone digits exactly as printed. Dates as DD/MM/YYYY.
+- If a field is absent or unreadable use "" (or null for numbers). Never invent or correct data; read what is printed.
+Return only the JSON.`;
+
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+const digits = s => String(s || "").replace(/\D/g, "");
+const num = v => {
+  if (v === null || v === undefined || v === "") return null;
+  if (typeof v === "number") return isFinite(v) ? v : null;
+  let s = String(v).replace(/[^\d.,-]/g, "");
+  if (!s) return null;
+  const lc = s.lastIndexOf(","), ld = s.lastIndexOf(".");
+  if (lc > -1 && ld > -1) { // both present: the last one is the decimal mark
+    s = lc > ld ? s.replace(/\./g, "").replace(",", ".") : s.replace(/,/g, "");
+  } else if (lc > -1) {
+    s = (s.match(/,/g).length > 1) ? s.replace(/,/g, "") : s.replace(",", ".");
+  } else if ((s.match(/\./g) || []).length > 1) {
+    s = s.replace(/\./g, "");
+  }
+  const n = parseFloat(s);
+  return isFinite(n) ? n : null;
+};
+const fmtMAD = n => n === null || n === undefined ? "—" : n.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " MAD";
+const fmtQty = n => n === null || n === undefined ? "—" : n.toLocaleString("fr-FR", { maximumFractionDigits: 3 });
+
+function parseDate(s) { // DD/MM/YYYY → Date or null
+  const m = String(s || "").match(/(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})/);
+  if (!m) return null;
+  const y = m[3].length === 2 ? 2000 + +m[3] : +m[3];
+  const d = new Date(y, +m[2] - 1, +m[1]);
+  return isNaN(d) ? null : d;
+}
+
+export function totalsOf(rec) {
+  const lines = rec.lines || [];
+  const qty = lines.reduce((a, l) => a + (num(l.quantity) || 0), 0);
+  const sumLines = lines.reduce((a, l) => a + (num(l.lineTotal) ?? ((num(l.quantity) || 0) * (num(l.unitPrice) || 0))), 0);
+  const ttc = num(rec.totalTTC) ?? num(rec.totalHT) ?? sumLines;
+  const ht = num(rec.totalHT) ?? sumLines;
+  const units = [...new Set(lines.map(l => (l.unit || "").trim()).filter(Boolean))];
+  return { qty, unit: units.length === 1 ? units[0] : (units.length ? "mixed" : ""), ht, ttc, sumLines, avgPrice: qty ? ht / qty : null };
+}
+
+export function checkInvoice(rec, others = []) {
+  const issues = [];
+  (rec.lines || []).forEach((l, i) => {
+    const q = num(l.quantity), p = num(l.unitPrice), t = num(l.lineTotal);
+    if (q !== null && p !== null && t !== null && Math.abs(q * p - t) > TOL)
+      issues.push(`Line ${i + 1}: ${fmtQty(q)} × ${fmtQty(p)} = ${fmtMAD(q * p)}, but the invoice says ${fmtMAD(t)}`);
+  });
+  const { sumLines } = totalsOf(rec);
+  const ht = num(rec.totalHT), tva = num(rec.tva) || 0, ttc = num(rec.totalTTC);
+  if ((rec.lines || []).length && ht !== null && Math.abs(sumLines - ht) > TOL)
+    issues.push(`Lines add up to ${fmtMAD(sumLines)}, but total HT is ${fmtMAD(ht)}`);
+  if (ht !== null && ttc !== null && Math.abs(ht + tva - ttc) > TOL)
+    issues.push(`HT ${fmtMAD(ht)} + TVA ${fmtMAD(tva)} ≠ TTC ${fmtMAD(ttc)}`);
+  if (!rec.invoiceNo) issues.push("No invoice number read");
+  if (!rec.invoiceDate) issues.push("No invoice date read");
+  if (rec.clientName && !/barite|bpi/i.test(rec.clientName)) issues.push(`Invoice is addressed to "${rec.clientName}", not BPI`);
+  if (rec.clientICE) {
+    if (!BPI_ICES.includes(digits(rec.clientICE))) issues.push(`Client ICE on invoice (${rec.clientICE}) does not match BPI's ICE ${BPI_ICES[0]}`);
+  } else issues.push("BPI's ICE is missing from the invoice");
+  const dup = others.find(o => o.id !== rec.id && digits(o.invoiceNo) && digits(o.invoiceNo) === digits(rec.invoiceNo)
+    && (o.supplierName || "").trim().toLowerCase() === (rec.supplierName || "").trim().toLowerCase());
+  if (dup) issues.push(`Possible duplicate: invoice ${dup.invoiceNo} from ${dup.supplierName} already recorded`);
+  return issues;
+}
+
+export function summaryText(rec) {
+  const t = totalsOf(rec);
+  const goods = (rec.lines || []).map(l => l.designation).filter(Boolean).join(", ") || "goods";
+  const qty = t.qty ? `${fmtQty(t.qty)} ${t.unit || ""} of ${goods.toLowerCase()}` : goods.toLowerCase();
+  const price = t.avgPrice !== null && t.qty ? ` at ${fmtMAD(t.avgPrice)}/${t.unit || "unit"}` : "";
+  const ref = [rec.invoiceNo && `facture ${rec.invoiceNo}`, rec.invoiceDate].filter(Boolean).join(", ");
+  return `${rec.supplierName || "Supplier"} invoiced BPI ${fmtMAD(t.ttc)} for ${qty}${price}${ref ? ` (${ref})` : ""}.`;
+}
+
+// Resize a photo to max 2000px JPEG so the scan stays under the API image limit
+async function shrinkImage(file, max = 2000, q = 0.85) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+    const cv = document.createElement("canvas");
+    cv.width = Math.round(img.naturalWidth * s); cv.height = Math.round(img.naturalHeight * s);
+    cv.getContext("2d").drawImage(img, 0, 0, cv.width, cv.height);
+    const blob = await new Promise(r => cv.toBlob(r, "image/jpeg", q));
+    const dataUrl = cv.toDataURL("image/jpeg", q);
+    return { blob, dataUrl, b64: dataUrl.split(",")[1] };
+  } finally { URL.revokeObjectURL(url); }
+}
+
+async function urlToDataUrl(url) {
+  const r = await fetch(url, { mode: "cors" });
+  if (!r.ok) throw new Error("image " + r.status);
+  const b = await r.blob();
+  return await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(b); });
+}
+const imgSize = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res({ w: i.naturalWidth, h: i.naturalHeight }); i.onerror = rej; i.src = src; });
+
+async function scanInvoice(b64) {
+  const ex = (await urlToDataUrl("/invoice-example.jpg")).split(",")[1];
+  const resp = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-api-key": API_KEY, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
+    body: JSON.stringify({
+      model: OCR_MODEL, max_tokens: 1500, messages: [{
+        role: "user", content: [
+          { type: "image", source: { type: "base64", media_type: "image/jpeg", data: ex } },
+          { type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } },
+          { type: "text", text: INVOICE_PROMPT },
+        ]
+      }]
+    })
+  });
+  const data = await resp.json();
+  if (data.error) throw new Error(data.error.message);
+  const txt = data.content.map(c => c.text || "").join("").replace(/```json|```/g, "").trim();
+  const j = JSON.parse(txt.slice(txt.indexOf("{"), txt.lastIndexOf("}") + 1));
+  j.lines = Array.isArray(j.lines) ? j.lines : [];
+  return j;
+}
+
+// ─── PDF ──────────────────────────────────────────────────────────────────────
+const latin = s => String(s ?? "").replace(/[\u202f\u00a0]/g, " ").replace(/[×]/g, "x").replace(/[≠]/g, "<>").replace(/[^\x20-\xFF]/g, "");
+const pdfMAD = n => n === null || n === undefined ? "-" : latin(n.toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 }).replace(/ | /g, " "));
+const pdfQty = n => n === null || n === undefined ? "-" : latin(n.toLocaleString("fr-FR", { maximumFractionDigits: 3 }).replace(/ | /g, " "));
+
+export function pdfName(rec) {
+  const s = x => String(x || "").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  return `Facture_${s(rec.invoiceNo) || "sans-numero"}_${s(rec.supplierName) || "fournisseur"}.pdf`;
+}
+
+export async function buildInvoicePdf(rec, imageDataUrl) {
+  const doc = new jsPDF({ unit: "mm", format: "a4" });
+  const W = 210, M = 16;
+  let y = M;
+  try {
+    const logo = await urlToDataUrl("/bpi-logo-light.jpg");
+    doc.addImage(logo, "JPEG", M, y, 46, 46 * 207 / 600);
+  } catch { /* logo optional */ }
+  doc.setFont("helvetica", "bold"); doc.setFontSize(15); doc.setTextColor(20);
+  doc.text("Supplier invoice", W - M, y + 6, { align: "right" });
+  doc.setFont("helvetica", "normal"); doc.setFontSize(9); doc.setTextColor(110);
+  doc.text(latin(`Recorded ${new Date(rec.createdAt).toLocaleString("en-GB")} - BPI Tracker`), W - M, y + 11, { align: "right" });
+  y += 24;
+  doc.setDrawColor(220); doc.line(M, y, W - M, y); y += 7;
+
+  const t = totalsOf(rec);
+  const issues = rec.issues || [];
+  // Summary band
+  doc.setFillColor(issues.length ? 255 : 236, issues.length ? 244 : 248, issues.length ? 229 : 240);
+  doc.roundedRect(M, y, W - 2 * M, 22, 2, 2, "F");
+  doc.setTextColor(20); doc.setFont("helvetica", "bold"); doc.setFontSize(10);
+  doc.text("Summary", M + 4, y + 6);
+  doc.setFont("helvetica", "normal"); doc.setFontSize(9.5);
+  doc.text(doc.splitTextToSize(latin(summaryText(rec)), W - 2 * M - 8), M + 4, y + 11.5);
+  y += 28;
+
+  // Two columns: supplier / invoice
+  const col = (x, title, rows) => {
+    let yy = y;
+    doc.setFont("helvetica", "bold"); doc.setFontSize(8); doc.setTextColor(130); doc.text(title.toUpperCase(), x, yy); yy += 5;
+    rows.filter(r => r[1]).forEach(([k, v]) => {
+      doc.setFont("helvetica", "normal"); doc.setFontSize(8.5); doc.setTextColor(120); doc.text(latin(k), x, yy);
+      doc.setTextColor(20); const lines = doc.splitTextToSize(latin(v), 52); doc.text(lines, x + 26, yy); yy += 4.6 * lines.length;
+    });
+    return yy;
+  };
+  const y1 = col(M, "Supplier", [["Name", rec.supplierName], ["Activity", rec.supplierDetails], ["Address", rec.supplierAddress], ["Tax status", rec.supplierTaxStatus], ["ICE", rec.supplierICE], ["CNSS", rec.supplierCNSS], ["Phone", rec.supplierPhone]]);
+  const y2 = col(W / 2 + 4, "Invoice", [["Facture N°", rec.invoiceNo], ["Date", rec.invoiceDate], ["Place", rec.place], ["Client", rec.clientName], ["Client ICE", rec.clientICE]]);
+  y = Math.max(y1, y2) + 5;
+
+  // Lines table
+  const cols = [M, M + 82, M + 104, M + 120, W - M];
+  doc.setFillColor(28, 28, 30); doc.rect(M, y, W - 2 * M, 7, "F");
+  doc.setTextColor(255); doc.setFont("helvetica", "bold"); doc.setFontSize(8.5);
+  doc.text("Désignation", cols[0] + 2, y + 4.8);
+  doc.text("Qté", cols[2] - 2, y + 4.8, { align: "right" });
+  doc.text("Unité", cols[2] + 2, y + 4.8);
+  doc.text("P.U. (MAD)", cols[3] + 26, y + 4.8, { align: "right" });
+  doc.text("Total (MAD)", cols[4] - 2, y + 4.8, { align: "right" });
+  y += 7; doc.setTextColor(20); doc.setFont("helvetica", "normal");
+  (rec.lines || []).forEach((l, i) => {
+    const d = doc.splitTextToSize(latin(l.designation || "-"), 78);
+    const h = Math.max(7, 4.6 * d.length + 2.6);
+    if (i % 2) { doc.setFillColor(247); doc.rect(M, y, W - 2 * M, h, "F"); }
+    doc.text(d, cols[0] + 2, y + 4.8);
+    doc.text(pdfQty(num(l.quantity)), cols[2] - 2, y + 4.8, { align: "right" });
+    doc.text(latin(l.unit || ""), cols[2] + 2, y + 4.8);
+    doc.text(pdfMAD(num(l.unitPrice)), cols[3] + 26, y + 4.8, { align: "right" });
+    doc.text(pdfMAD(num(l.lineTotal)), cols[4] - 2, y + 4.8, { align: "right" });
+    y += h;
+  });
+  doc.setDrawColor(200); doc.line(M, y, W - M, y); y += 6;
+  const tot = (k, v, bold) => {
+    doc.setFont("helvetica", bold ? "bold" : "normal"); doc.setFontSize(bold ? 10.5 : 9);
+    doc.text(k, W - M - 50, y); doc.text(v, W - M - 2, y, { align: "right" }); y += bold ? 6.5 : 5;
+  };
+  tot("Total HT", pdfMAD(t.ht));
+  tot("TVA", pdfMAD(num(rec.tva) || 0));
+  tot("Total TTC", pdfMAD(t.ttc) + " MAD", true);
+  if (rec.amountInWords) {
+    doc.setFont("helvetica", "italic"); doc.setFontSize(8.5); doc.setTextColor(90);
+    const w = doc.splitTextToSize(latin("Arrêtée à la somme de : " + rec.amountInWords), W - 2 * M); doc.text(w, M, y + 2); y += 4.5 * w.length + 4;
+  }
+  // Checks
+  y += 2; doc.setFont("helvetica", "bold"); doc.setFontSize(9.5);
+  if (!issues.length) { doc.setTextColor(30, 140, 60); doc.text("Checks: quantities, prices, totals and BPI's ICE are consistent.", M, y); y += 6; }
+  else {
+    doc.setTextColor(200, 60, 40); doc.text(`Checks: ${issues.length} point(s) to review`, M, y); y += 5;
+    doc.setFont("helvetica", "normal"); doc.setFontSize(8.8); doc.setTextColor(60);
+    issues.forEach(s => { const w = doc.splitTextToSize(latin("- " + s), W - 2 * M); doc.text(w, M, y); y += 4.5 * w.length; });
+  }
+  if (rec.notes) { y += 3; doc.setTextColor(60); doc.setFontSize(8.8); const w = doc.splitTextToSize(latin("Notes: " + rec.notes), W - 2 * M); doc.text(w, M, y); }
+  doc.setFontSize(7.5); doc.setTextColor(150);
+  doc.text(latin(`Record ${rec.id}`), M, 287);
+  doc.text("Page 2: original invoice image", W - M, 287, { align: "right" });
+
+  // Page 2: the scanned invoice
+  doc.addPage();
+  let src = imageDataUrl;
+  if (!src && rec.photoUrl) {
+    try { src = await urlToDataUrl(rec.photoUrl.replace("/upload/", "/upload/w_1800,q_80,f_jpg/")); } catch { src = null; }
+  }
+  if (src) {
+    const { w, h } = await imgSize(src);
+    const maxW = W - 2 * M, maxH = 297 - 2 * M;
+    const s = Math.min(maxW / w, maxH / h);
+    doc.addImage(src, "JPEG", (W - w * s) / 2, M, w * s, h * s);
+  } else {
+    doc.setFontSize(11); doc.setTextColor(120); doc.text("Original image not available.", M, M + 10);
+  }
+  return doc;
+}
+
+async function sharePdf(rec, imageDataUrl) {
+  const doc = await buildInvoicePdf(rec, imageDataUrl);
+  const name = pdfName(rec);
+  const blob = doc.output("blob");
+  const file = new File([blob], name, { type: "application/pdf" });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name, text: summaryText(rec) }); return; }
+    catch (e) { if (e.name === "AbortError") return; }
+  }
+  doc.save(name);
+}
+
+// ─── UI pieces ────────────────────────────────────────────────────────────────
+const FIELDS_TOP = [["supplierName", "Fournisseur"], ["invoiceNo", "Facture N°"], ["invoiceDate", "Date"], ["place", "Lieu"]];
+const FIELDS_MORE = [["supplierDetails", "Activité"], ["supplierAddress", "Adresse"], ["supplierTaxStatus", "TVA"], ["supplierICE", "ICE fournisseur"], ["supplierCNSS", "CNSS"], ["supplierPhone", "Téléphone"], ["clientName", "Client"], ["clientICE", "ICE client"]];
+
+function Stat({ label, value, color }) {
+  return (
+    <div style={{ background: "rgba(255,255,255,0.04)", borderRadius: 12, padding: "10px 12px", border: `0.5px solid ${C.border}` }}>
+      <div style={{ fontSize: 9, color: C.t4, letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 4 }}>{label}</div>
+      <div style={{ fontSize: 15, fontWeight: 700, color: color || C.t1, letterSpacing: "-0.02em" }}>{value}</div>
+    </div>
+  );
+}
+
+function SummaryCard({ rec }) {
+  const t = totalsOf(rec);
+  const issues = rec.issues || [];
+  return (
+    <div>
+      <div style={{ fontSize: 13.5, color: C.t1, lineHeight: 1.55, marginBottom: 12 }}>{summaryText(rec)}</div>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 12 }}>
+        <Stat label="Quantity" value={t.qty ? `${fmtQty(t.qty)} ${t.unit}` : "—"} />
+        <Stat label={`Price / ${t.unit || "unit"}`} value={t.avgPrice !== null && t.qty ? fmtQty(Math.round(t.avgPrice * 100) / 100) : "—"} />
+        <Stat label="Total TTC" value={t.ttc ? fmtQty(t.ttc) : "—"} color={C.green} />
+      </div>
+      {issues.length === 0
+        ? <div style={{ fontSize: 12, color: C.green, padding: "9px 12px", background: `${C.green}10`, borderRadius: 10, border: `0.5px solid ${C.green}30` }}>✓ Quantities × prices, totals and BPI's ICE all check out</div>
+        : <div style={{ fontSize: 12, color: C.accent, padding: "9px 12px", background: `${C.accent}10`, borderRadius: 10, border: `0.5px solid ${C.accent}30`, lineHeight: 1.6 }}>
+            <div style={{ fontWeight: 700, marginBottom: 2 }}>⚠ {issues.length} point{issues.length > 1 ? "s" : ""} to review</div>
+            {issues.map((s, i) => <div key={i}>• {s}</div>)}
+          </div>}
+    </div>
+  );
+}
+
+function LinesEditor({ lines, onChange }) {
+  const set = (i, k, v) => onChange(lines.map((l, j) => j === i ? { ...l, [k]: v } : l));
+  return (
+    <div>
+      {lines.map((l, i) => {
+        const q = num(l.quantity), p = num(l.unitPrice), t = num(l.lineTotal);
+        const bad = q !== null && p !== null && t !== null && Math.abs(q * p - t) > TOL;
+        return (
+          <div key={i} style={{ padding: "12px", marginBottom: 8, borderRadius: 14, background: "rgba(255,255,255,0.03)", border: `0.5px solid ${bad ? C.red + "60" : C.border}` }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <span style={{ fontSize: 10, color: C.t4, fontWeight: 700, letterSpacing: "0.07em" }}>LINE {i + 1}</span>
+              {lines.length > 1 && <button onClick={() => onChange(lines.filter((_, j) => j !== i))} style={{ background: "none", border: "none", color: C.red, fontSize: 12, fontWeight: 600 }}>Remove</button>}
+            </div>
+            <Field label="Désignation" value={l.designation} onChange={e => set(i, "designation", e.target.value)} highlight />
+            <div style={{ display: "grid", gridTemplateColumns: "1.1fr 0.6fr 1fr 1.2fr", gap: 8, marginTop: 10 }}>
+              <Field label="Qté" value={l.quantity ?? ""} onChange={e => set(i, "quantity", e.target.value)} highlight big />
+              <Field label="Unité" value={l.unit} onChange={e => set(i, "unit", e.target.value)} />
+              <Field label="P.U." value={l.unitPrice ?? ""} onChange={e => set(i, "unitPrice", e.target.value)} highlight big />
+              <Field label="Total" value={l.lineTotal ?? ""} onChange={e => set(i, "lineTotal", e.target.value)} highlight big />
+            </div>
+            {bad && <div style={{ fontSize: 11, color: C.red, marginTop: 7 }}>{fmtQty(q)} × {fmtQty(p)} = {fmtQty(q * p)}, not {fmtQty(t)}</div>}
+          </div>
+        );
+      })}
+      <button className="tapSm" onClick={() => onChange([...lines, { designation: "", quantity: "", unit: "T", unitPrice: "", lineTotal: "" }])}
+        style={{ width: "100%", background: "rgba(255,255,255,0.03)", border: `0.5px dashed ${C.borderStrong}`, borderRadius: 12, padding: "10px", color: C.t3, fontSize: 12, fontWeight: 600 }}>+ Add line</button>
+    </div>
+  );
+}
+
+// Normalise edited strings to numbers before saving
+function normalise(rec) {
+  return {
+    ...rec,
+    lines: (rec.lines || []).map(l => ({ ...l, quantity: num(l.quantity), unitPrice: num(l.unitPrice), lineTotal: num(l.lineTotal) ?? ((num(l.quantity) ?? 0) * (num(l.unitPrice) ?? 0)) })),
+    totalHT: num(rec.totalHT), tva: num(rec.tva) ?? 0, totalTTC: num(rec.totalTTC) ?? num(rec.totalHT),
+  };
+}
+
+// ─── Main module ──────────────────────────────────────────────────────────────
+export default function InvoiceModule({ notify }) {
+  const [list, setList] = useState([]);
+  const [loaded, setLoaded] = useState(false);
+  const [state, setState] = useState("idle"); // idle | scanning | review | error
+  const [msg, setMsg] = useState("");
+  const [img, setImg] = useState(null); // {dataUrl, photoP}
+  const [rec, setRec] = useState(null);
+  const [more, setMore] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [open, setOpen] = useState({});
+  const [busy, setBusy] = useState(null);
+  const [confirmDel, setConfirmDel] = useState(null);
+  const camRef = useRef(null), upRef = useRef(null);
+  const photoP = useRef(null);
+
+  async function load() {
+    try { const r = await window.storage.get(INVOICE_KEY, true); const v = JSON.parse(r.value); setList(Array.isArray(v) ? v : []); }
+    catch { setList([]); }
+    setLoaded(true);
+  }
+  useEffect(() => { load(); const t = setInterval(load, INVOICE_POLL_MS); return () => clearInterval(t); }, []);
+
+  async function saveList(u) { setList(u); await window.storage.set(INVOICE_KEY, JSON.stringify(u), true); }
+
+  function reset() { setState("idle"); setImg(null); setRec(null); setMore(false); setMsg(""); photoP.current = null; }
+
+  async function handle(file) {
+    if (!file) return;
+    reset(); setState("scanning"); setMsg("Preparing photo…");
+    try {
+      const small = await shrinkImage(file);
+      setImg(small);
+      photoP.current = uploadPhoto(small.blob, "supplier-invoices").catch(() => null);
+      setMsg("Reading invoice…");
+      if (!API_KEY) throw new Error("API key not configured");
+      const j = await scanInvoice(small.b64);
+      const r = { ...EMPTY(), ...j, lines: j.lines.length ? j.lines : EMPTY().lines };
+      setRec(r); setState("review"); setMsg("");
+    } catch (e) {
+      setRec(EMPTY()); setState("error"); setMsg("Couldn't read it automatically (" + e.message + "). Fill in the fields below.");
+    }
+  }
+
+  const draft = rec ? normalise(rec) : null;
+  const draftIssues = draft ? checkInvoice(draft, list) : [];
+
+  async function save() {
+    if (!draft.supplierName && !draft.invoiceNo) { alert("Add at least the supplier or the invoice number."); return; }
+    setSaving(true);
+    try {
+      const photoUrl = photoP.current ? await photoP.current : null;
+      const r = { ...draft, id: `INV-${Date.now()}`, createdAt: new Date().toISOString(), photoUrl: photoUrl || null };
+      r.issues = checkInvoice(r, list);
+      // re-read latest list before writing so two phones don't overwrite each other
+      let cur = list;
+      try { const x = await window.storage.get(INVOICE_KEY, true); cur = JSON.parse(x.value) || []; } catch { /* first invoice */ }
+      await saveList([r, ...cur].slice(0, 500));
+      const t = totalsOf(r);
+      notify(`🧾 INVOICE RECORDED
+--------------------
+Fournisseur: ${r.supplierName || "—"}
+Facture:     ${r.invoiceNo || "—"} · ${r.invoiceDate || "—"}
+Quantité:    ${t.qty ? fmtQty(t.qty) + " " + t.unit : "—"}
+Prix unit.:  ${t.avgPrice !== null && t.qty ? fmtMAD(t.avgPrice) : "—"}
+Total TTC:   ${fmtMAD(t.ttc)}
+--------------------
+${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Checks OK"}`);
+      if (!photoUrl) alert("Saved, but the photo upload failed, so the PDF will only have page 1. You can delete and rescan to attach it.");
+      const keepImg = img?.dataUrl;
+      setOpen({ [r.id]: true });
+      reset();
+      setBusy(r.id);
+      try { await sharePdf(r, keepImg); } finally { setBusy(null); }
+    } catch (e) { alert("Error saving: " + e.message); }
+    finally { setSaving(false); }
+  }
+
+  async function pdf(r) { setBusy(r.id); try { await sharePdf(r); } catch (e) { alert("PDF failed: " + e.message); } finally { setBusy(null); } }
+  async function del(id) { await saveList(list.filter(x => x.id !== id)); setConfirmDel(null); }
+
+  // Month summary
+  const now = new Date();
+  const monthRecs = list.filter(r => { const d = parseDate(r.invoiceDate) || new Date(r.createdAt); return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear(); });
+  const bySupplier = {};
+  monthRecs.forEach(r => { const k = r.supplierName || "—"; const t = totalsOf(r); bySupplier[k] = bySupplier[k] || { n: 0, qty: 0, ttc: 0, unit: t.unit }; bySupplier[k].n++; bySupplier[k].qty += t.qty; bySupplier[k].ttc += t.ttc || 0; });
+  const mQty = monthRecs.reduce((a, r) => a + totalsOf(r).qty, 0), mTtc = monthRecs.reduce((a, r) => a + (totalsOf(r).ttc || 0), 0);
+
+  const set = (k, v) => setRec(p => ({ ...p, [k]: v }));
+
+  return (
+    <div style={{ animation: "fadeUp 0.3s ease" }}>
+      <input ref={camRef} type="file" accept="image/*" capture="environment" onChange={e => { const f = e.target.files[0]; e.target.value = ""; handle(f); }} style={{ display: "none" }} />
+      <input ref={upRef} type="file" accept="image/*" onChange={e => { const f = e.target.files[0]; e.target.value = ""; handle(f); }} style={{ display: "none" }} />
+
+      {state === "idle" && (
+        <>
+          <Card style={{ marginBottom: 14, padding: "14px 18px" }}>
+            <div style={{ fontSize: 13, color: C.purple, fontWeight: 600, marginBottom: 3 }}>Supplier Invoice</div>
+            <div style={{ fontSize: 12, color: C.t4, lineHeight: 1.6 }}>Photograph the whole invoice, flat and in good light. Quantity, price and totals are read and checked, and a PDF record is created.</div>
+          </Card>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 18 }}>
+            <button className="tap" onClick={() => camRef.current?.click()} style={{ background: `linear-gradient(145deg,${C.purple},#9a3fd0)`, border: "none", borderRadius: 16, padding: "17px 14px", color: "#000", fontWeight: 700, fontSize: 15, boxShadow: `0 6px 20px ${C.purple}45` }}>📷 Scan invoice</button>
+            <button className="tap" onClick={() => upRef.current?.click()} style={{ background: "rgba(255,255,255,0.06)", border: `0.5px solid ${C.borderStrong}`, borderRadius: 16, padding: "17px 14px", color: C.t1, fontWeight: 600, fontSize: 15 }}>🖼 Upload</button>
+          </div>
+          <button onClick={() => { setRec(EMPTY()); setState("error"); setMsg("Manual entry"); }} style={{ width: "100%", background: "rgba(255,255,255,0.03)", border: `0.5px solid ${C.border}`, borderRadius: 14, padding: "12px", color: C.t3, fontSize: 13, marginBottom: 18 }}>✏ Enter manually instead</button>
+        </>
+      )}
+
+      {state === "scanning" && (
+        <Card style={{ padding: "16px 18px", marginBottom: 14, display: "flex", alignItems: "center", gap: 12 }}>
+          <Spinner color={C.purple} />
+          <div style={{ fontSize: 13, color: C.t1, fontWeight: 600 }}>{msg}</div>
+        </Card>
+      )}
+
+      {(state === "review" || state === "error") && rec && (
+        <Card accent={state === "review" ? C.purple : undefined} style={{ overflow: "visible", marginBottom: 18, animation: "scaleIn 0.22s ease" }}>
+          {img && (
+            <div style={{ position: "relative" }}>
+              <img src={img.dataUrl} alt="invoice" style={{ width: "100%", maxHeight: 220, objectFit: "cover", objectPosition: "top", display: "block", borderRadius: "22px 22px 0 0" }} />
+            </div>
+          )}
+          <div style={{ padding: "14px 18px 4px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+            <div style={{ fontSize: 11, color: state === "review" ? C.purple : C.t3, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase" }}>{state === "review" ? "✓ Invoice read: check the figures" : "Manual entry"}</div>
+            <button onClick={reset} style={{ background: "rgba(255,255,255,0.05)", border: `0.5px solid ${C.border}`, borderRadius: 9, padding: "6px 11px", fontSize: 11, color: C.t2, fontWeight: 600 }}>Cancel</button>
+          </div>
+          {state === "error" && msg !== "Manual entry" && <div style={{ padding: "4px 18px", fontSize: 12, color: C.accent }}>{msg}</div>}
+
+          <div style={{ padding: "12px 18px" }}><SummaryCard rec={{ ...draft, issues: draftIssues }} /></div>
+          <Divider />
+          <div style={{ padding: "14px 18px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+            {FIELDS_TOP.map(([k, l]) => <Field key={k} label={l} value={rec[k]} onChange={e => set(k, e.target.value)} highlight={!!rec[k]} />)}
+          </div>
+          <div style={{ padding: "0 18px 12px" }}>
+            <button onClick={() => setMore(m => !m)} style={{ background: "none", border: "none", color: C.t3, fontSize: 12, fontWeight: 600, padding: 0 }}>{more ? "▲ Hide" : "▼ Show"} supplier & client details</button>
+            {more && <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginTop: 12 }}>
+              {FIELDS_MORE.map(([k, l]) => <Field key={k} label={l} value={rec[k]} onChange={e => set(k, e.target.value)} />)}
+            </div>}
+          </div>
+          <Divider />
+          <div style={{ padding: "14px 18px" }}>
+            <div style={{ fontSize: 10, color: C.purple, fontWeight: 700, letterSpacing: "0.07em", textTransform: "uppercase", marginBottom: 10 }}>Lines</div>
+            <LinesEditor lines={rec.lines} onChange={l => set("lines", l)} />
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginTop: 12 }}>
+              <Field label="Total HT" value={rec.totalHT ?? ""} onChange={e => set("totalHT", e.target.value)} highlight />
+              <Field label="TVA" value={rec.tva ?? ""} onChange={e => set("tva", e.target.value)} />
+              <Field label="Total TTC" value={rec.totalTTC ?? ""} onChange={e => set("totalTTC", e.target.value)} highlight />
+            </div>
+            <div style={{ marginTop: 12 }}><Field label="Notes" value={rec.notes} onChange={e => set("notes", e.target.value)} placeholder="Optional" /></div>
+          </div>
+          <div style={{ padding: "4px 18px 18px" }}>
+            <button className="tap" onClick={save} disabled={saving} style={{ width: "100%", background: saving ? "rgba(255,255,255,0.05)" : `linear-gradient(145deg,${C.green},#25a145)`, border: "none", borderRadius: 14, padding: "16px", color: saving ? C.t3 : "#000", fontWeight: 700, fontSize: 15, display: "flex", alignItems: "center", justifyContent: "center", gap: 10, boxShadow: saving ? "none" : `0 6px 20px ${C.green}38` }}>
+              {saving ? <><Spinner size={16} color={C.t3} /> Saving…</> : "✓ Save & create PDF"}
+            </button>
+          </div>
+        </Card>
+      )}
+
+      {/* Month summary */}
+      {loaded && list.length > 0 && state === "idle" && (
+        <Card style={{ padding: "14px 18px", marginBottom: 14 }}>
+          <div style={{ fontSize: 10, color: C.t4, letterSpacing: "0.1em", textTransform: "uppercase", fontWeight: 600, marginBottom: 10 }}>{now.toLocaleString("en-GB", { month: "long", year: "numeric" })}</div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: Object.keys(bySupplier).length ? 12 : 0 }}>
+            <Stat label="Invoices" value={monthRecs.length} />
+            <Stat label="Quantity" value={fmtQty(Math.round(mQty * 1000) / 1000)} />
+            <Stat label="MAD TTC" value={fmtQty(Math.round(mTtc))} color={C.green} />
+          </div>
+          {Object.entries(bySupplier).sort((a, b) => b[1].ttc - a[1].ttc).map(([k, v]) => (
+            <div key={k} style={{ display: "flex", justifyContent: "space-between", fontSize: 12, color: C.t2, padding: "6px 0", borderTop: `0.5px solid ${C.border}` }}>
+              <span style={{ fontWeight: 600 }}>{k} <span style={{ color: C.t4, fontWeight: 400 }}>· {v.n}</span></span>
+              <span>{fmtQty(v.qty)} {v.unit} · {fmtQty(Math.round(v.ttc))} MAD</span>
+            </div>
+          ))}
+        </Card>
+      )}
+
+      {/* Records */}
+      {state === "idle" && loaded && list.length === 0 && <div style={{ textAlign: "center", fontSize: 13, color: C.t4, padding: "20px 0" }}>Scanned invoices will appear here</div>}
+      {state === "idle" && list.map(r => {
+        const t = totalsOf(r), isOpen = open[r.id], n = (r.issues || []).length;
+        return (
+          <Card key={r.id} style={{ marginBottom: 10 }}>
+            <div onClick={() => setOpen(o => ({ ...o, [r.id]: !o[r.id] }))} style={{ padding: "14px 16px", cursor: "pointer" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5 }}>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <Pill label="INVOICE" color={C.purple} small />
+                  {n ? <Pill label={`${n} to review`} color={C.accent} small /> : <Pill label="checked" color={C.green} small />}
+                </div>
+                <span style={{ fontSize: 11, color: C.t4 }}>{r.invoiceDate || new Date(r.createdAt).toLocaleDateString("en-GB")}</span>
+              </div>
+              <div style={{ fontSize: 14, color: C.t1, fontWeight: 600 }}>{r.supplierName || "—"} · N° {r.invoiceNo || "—"}</div>
+              <div style={{ fontSize: 12, color: C.t3, marginTop: 2 }}>{t.qty ? `${fmtQty(t.qty)} ${t.unit} · ` : ""}{t.avgPrice !== null && t.qty ? `${fmtQty(Math.round(t.avgPrice * 100) / 100)}/${t.unit} · ` : ""}<span style={{ color: C.green, fontWeight: 600 }}>{fmtMAD(t.ttc)}</span></div>
+            </div>
+            {isOpen && (
+              <div style={{ padding: "0 16px 14px", animation: "fadeUp 0.2s ease" }}>
+                <Divider style={{ marginBottom: 12 }} />
+                <SummaryCard rec={r} />
+                <div style={{ display: "grid", gridTemplateColumns: r.photoUrl ? "1fr 1fr 0.8fr" : "1fr 0.8fr", gap: 8, marginTop: 12 }}>
+                  <button className="tapSm" onClick={() => pdf(r)} disabled={busy === r.id} style={{ background: `${C.purple}18`, border: `0.5px solid ${C.purple}40`, borderRadius: 11, padding: "11px", color: C.purple, fontWeight: 700, fontSize: 12 }}>{busy === r.id ? "Building…" : "📄 PDF"}</button>
+                  {r.photoUrl && <button className="tapSm" onClick={() => window.open(r.photoUrl, "_blank")} style={{ background: "rgba(255,255,255,0.04)", border: `0.5px solid ${C.border}`, borderRadius: 11, padding: "11px", color: C.t2, fontWeight: 600, fontSize: 12 }}>🖼 Photo</button>}
+                  {confirmDel === r.id
+                    ? <button className="tapSm" onClick={() => del(r.id)} style={{ background: C.red, border: "none", borderRadius: 11, padding: "11px", color: "#fff", fontWeight: 700, fontSize: 12 }}>Confirm?</button>
+                    : <button className="tapSm" onClick={() => setConfirmDel(r.id)} style={{ background: "rgba(255,69,58,0.08)", border: "0.5px solid rgba(255,69,58,0.25)", borderRadius: 11, padding: "11px", color: C.red, fontWeight: 600, fontSize: 12 }}>Delete</button>}
+                </div>
+              </div>
+            )}
+          </Card>
+        );
+      })}
+    </div>
+  );
+}
+
+function EMPTY() {
+  return {
+    supplierName: "", supplierDetails: "", supplierAddress: "", supplierTaxStatus: "", supplierICE: "", supplierCNSS: "", supplierPhone: "",
+    invoiceNo: "", invoiceDate: "", place: "", clientName: "", clientICE: "", currency: "MAD",
+    lines: [{ designation: "", quantity: "", unit: "T", unitPrice: "", lineTotal: "" }],
+    totalHT: "", tva: "", totalTTC: "", amountInWords: "", notes: "",
+  };
+}

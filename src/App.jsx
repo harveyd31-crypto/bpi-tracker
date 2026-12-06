@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { initializeApp } from "firebase/app";
 import { getFirestore, doc, getDoc, setDoc, deleteDoc } from "firebase/firestore";
+import InvoiceModule from "./InvoiceModule.jsx";
 
 // ─── Firebase ─────────────────────────────────────────────────────────────────
 const firebaseConfig = {
@@ -1226,6 +1227,7 @@ export default function App() {
   const TABS=[
     {id:"sample",icon:"🧪",label:"Sample",color:C.accent},
     {id:"truck", icon:"🚛",label:"Truck",  color:C.green},
+    {id:"invoice",icon:"🧾",label:"Invoice",color:C.purple},
     {id:"log",   icon:"📋",label:"Log",    color:C.blue,badge:log.length},
   ];
 
@@ -1303,13 +1305,14 @@ export default function App() {
         <div style={{padding:"12px 14px 60px"}}>
           {mode==="sample" && <SampleModule notify={notify} addLog={addLog}/>}
           {mode==="truck"  && <TruckModule  notify={notify} addLog={addLog}/>}
+          {mode==="invoice" && <InvoiceModule notify={notify}/>}
           {mode==="log"    && <LogModule entries={log} onDelete={deleteLog} onResendAll={true} onUpdate={updateLog} onFixAll={fixAllSampleStatuses}/>}
           {!mode && (
             <div style={{padding:"80px 24px",textAlign:"center",animation:"fadeUp 0.5s ease"}}>
               <img src="/bpi-logo.png" alt="Barite Processing International" style={{width:"min(240px,70vw)",height:"auto",display:"block",margin:"0 auto 28px"}}/>
               <div style={{fontSize:20,fontWeight:700,color:C.t1,letterSpacing:"-0.03em",marginBottom:8}}>BPI Tracker</div>
               <div style={{fontSize:14,color:C.t4,lineHeight:1.7,maxWidth:260,margin:"0 auto"}}>
-                Select Sample to register a ticket<br/>or Truck to log a transport
+                Sample to register a ticket, Truck to log a transport,<br/>Invoice to scan a supplier invoice
               </div>
             </div>
           )}
@@ -1318,3 +1321,6 @@ export default function App() {
     </div>
   );
 }
+
+// Shared with InvoiceModule.jsx
+export { C, Card, Field, Spinner, Pill, Divider, uploadPhoto, API_KEY };
