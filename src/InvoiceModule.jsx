@@ -31,6 +31,8 @@ const CATS = [
   { id: "barite", label: "Barite", long: "Barite supply", color: "#BF5AF2" },
   { id: "fuel", label: "Fuel", long: "Fuel", color: "#FF9F0A" },
   { id: "hotel", label: "Hotel", long: "Hotel", color: "#64D2FF" },
+  { id: "vehicle", label: "Vehicle", long: "Vehicle (wash, repair, tyres)", color: "#FF453A" },
+  { id: "food", label: "Food", long: "Restaurant / food", color: "#FFD60A" },
   { id: "other", label: "Other", long: "Other expense", color: "#8E8E93" },
 ];
 const catOf = r => CATS.find(c => c.id === (r?.category || "barite")) || CATS[0];
@@ -38,7 +40,9 @@ const isBarite = r => catOf(r).id === "barite";
 
 // Worked examples given to the model with every scan (public/invoice-example*.jpg)
 const EXAMPLE_JSON = {
+  docType: "invoice",
   category: "barite",
+  expenseLabel: "",
   supplierName: "IDIR TALHOUT",
   supplierDetails: "Artisan Cadetaf Errachidia",
   supplierAddress: "Ksar Taouz Taouz Rissani",
@@ -57,9 +61,12 @@ const EXAMPLE_JSON = {
   tva: 0,
   totalTTC: 187500,
   amountInWords: "Cent quatre vingt sept mille cinq cent dirhams 00 cts",
+  doubts: [],
 };
 const EXAMPLE_FUEL_JSON = {
+  docType: "invoice",
   category: "fuel",
+  expenseLabel: "Gasoil",
   supplierName: "Ste Amine Station",
   supplierDetails: "TotalEnergies",
   supplierAddress: "Arfoud/52200",
@@ -78,26 +85,95 @@ const EXAMPLE_FUEL_JSON = {
   tva: 818.18,
   totalTTC: 9000,
   amountInWords: "Neuf mille dirhams TTC",
+  doubts: [],
+};
+// Handwritten "Bon pour" slip from a fuel distributor: only a date, a word and an amount
+const EXAMPLE_BON_JSON = {
+  docType: "bon",
+  category: "fuel",
+  expenseLabel: "Gasoil",
+  supplierName: "Dunes Service",
+  supplierDetails: "Distributeur de carburant",
+  supplierAddress: "Merzouga Taous Rissani",
+  supplierTaxStatus: "",
+  supplierICE: "",
+  supplierCNSS: "",
+  supplierPhone: "0662564557",
+  invoiceNo: "",
+  invoiceDate: "28/11/2026",
+  place: "Rissani",
+  clientName: "",
+  clientICE: "",
+  currency: "MAD",
+  lines: [{ designation: "Gasoil", quantity: null, unit: "", unitPrice: null, priceBasis: "TTC", lineTotal: 200 }],
+  totalHT: null,
+  tva: 0,
+  totalTTC: 200,
+  amountInWords: "",
+  doubts: [],
+};
+// Handwritten shop facture: quantities and a total, no unit prices
+const EXAMPLE_HAND_JSON = {
+  docType: "invoice",
+  category: "other",
+  expenseLabel: "Perfume",
+  supplierName: "Mohammed Sassioui",
+  supplierDetails: "",
+  supplierAddress: "Zankat Mauritania N°7, Erfoud",
+  supplierTaxStatus: "",
+  supplierICE: "",
+  supplierCNSS: "",
+  supplierPhone: "0604507305",
+  invoiceNo: "50",
+  invoiceDate: "04/12/2026",
+  place: "Erfoud",
+  clientName: "",
+  clientICE: "",
+  currency: "MAD",
+  lines: [
+    { designation: "Parfum original", quantity: 3, unit: "", unitPrice: null, priceBasis: "TTC", lineTotal: null },
+    { designation: "Le Nuit Solir", quantity: 1, unit: "", unitPrice: null, priceBasis: "TTC", lineTotal: null },
+  ],
+  totalHT: null,
+  tva: 0,
+  totalTTC: 3000,
+  amountInWords: "",
+  doubts: ["line 2 designation"],
 };
 
 const INVOICE_PROMPT = `You read Moroccan invoices (factures) written in French for BPI (Barite Processing International).
 They are either barite supply (barytine bought from miners) or business expenses (fuel stations, hotels, anything else).
 
-FIRST image, a barite supply invoice. Correct reading:
+Many are not printed invoices but small handwritten "Bon pour" slips or carnet factures (French, sometimes with Arabic), with phonetic spelling, a stamp and a handwritten amount in dirhams (DH, Dhs, MAD).
+
+Image 1, printed barite supply invoice. Correct reading:
 ${JSON.stringify(EXAMPLE_JSON)}
 
-SECOND image, a fuel station invoice. Correct reading:
+Image 2, printed fuel station invoice. Correct reading:
 ${JSON.stringify(EXAMPLE_FUEL_JSON)}
 
-The THIRD image is a NEW invoice. Read it the same way and return ONLY a JSON object with exactly the same keys.
+Image 3, handwritten "Bon pour" slip ("GAtoil * 200,00 DA" = Gasoil 200,00 DH; supplier and phone from the stamp). Correct reading:
+${JSON.stringify(EXAMPLE_BON_JSON)}
+
+Image 4, handwritten carnet facture ("PARFEM ORIJINAL" = Parfum original; "TOTAL 3000,00 DH"). Correct reading:
+${JSON.stringify(EXAMPLE_HAND_JSON)}
+
+Image 5 is the NEW document. Read it the same way and return ONLY a JSON object with exactly the same keys.
 Rules:
-- category: "barite" for barite/barytine supply, "fuel" for gasoil/essence/fuel station, "hotel" for hotel/hébergement/nuitée, otherwise "other".
+- The amount is the most important field. Find the total in dirhams carefully: it may be written "50,00 DH", "* 200,00 DH *", "3000,00 Dhs", or be the only number on the slip. Do not confuse it with the date or a phone number. If there is only one amount, it is totalTTC and the lineTotal of the single line.
+- docType: "bon" for a "Bon pour" / ورقة لأجل slip or a simple receipt without invoice details, otherwise "invoice".
+- category: "barite" for barite/barytine supply, "fuel" for gasoil/essence/carburant/fuel station, "hotel" for hotel/hébergement/nuitée/chambre, "vehicle" for lavage voiture/car wash, garage, mécanique, pneus, vidange, pièces auto, "food" for restaurant/café/repas/snack, otherwise "other".
+- expenseLabel: for expenses, 1 to 3 plain words saying what was bought, in English, e.g. "Car wash", "Gasoil", "Hotel night", "Perfume", "Tyre repair". Empty for barite.
+- Interpret phonetic or misspelled handwriting into the intended French word for designations ("lavag voitur" = "Lavage voiture").
+- supplierName: from the stamp or letterhead if there is one (often the stamp says the business name, activity, town and phone).
+- doubts: list in plain words the fields you could not read with confidence (e.g. "total", "date", "supplier"). Empty list if everything is clear.
+- If no quantity or unit price is written, use null for them; do not invent them.
 - priceBasis: "TTC" when the printed unit price includes TVA (e.g. "P.U. TTC"), otherwise "HT". lineTotal must be on the SAME basis as unitPrice (if the unit price is TTC, use the TTC line amount).
 - Numbers use French format: the comma is the decimal separator and spaces or dots group thousands ("500,000" = 500, "187 500,00" = 187500). Return quantity, unitPrice, lineTotal, totalHT, tva, totalTTC as plain JSON numbers.
 - One entry in "lines" per invoice line. If the unit is not printed and the goods are barite/barytine, use "T" (tonnes).
 - If there is no TVA line, tva = 0 and totalTTC = totalHT.
 - Copy invoiceNo, dates, ICE, CNSS and phone digits exactly as printed. Dates as DD/MM/YYYY.
-- If a field is absent or unreadable use "" (or null for numbers). Never invent or correct data; read what is printed.
+- If a field is absent or unreadable use "" (or null for numbers). Never invent numbers; read what is written.
 Return only the JSON.`;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -141,8 +217,11 @@ export function totalsOf(rec) {
   const ht = num(rec.totalHT) ?? (basis === "HT" ? sumLines : ttc - (num(rec.tva) || 0));
   const units = [...new Set(lines.map(l => (l.unit || "").trim()).filter(Boolean))];
   // average unit price on the basis printed on the invoice (HT for barite, often TTC at fuel stations)
-  const sumQP = lines.reduce((a, l) => a + (num(l.quantity) || 0) * (num(l.unitPrice) || 0), 0);
-  const avgPrice = qty ? (sumQP || (basis === "TTC" ? ttc : ht)) / qty : null;
+  const priced = lines.filter(l => num(l.quantity) && num(l.unitPrice) !== null);
+  const sumQP = priced.reduce((a, l) => a + num(l.quantity) * num(l.unitPrice), 0);
+  const avgPrice = !qty ? null
+    : priced.length && priced.length === lines.filter(l => num(l.quantity)).length ? sumQP / qty
+    : lines.length === 1 ? (basis === "TTC" ? ttc : ht) / qty : null;
   return { qty, unit: units.length === 1 ? units[0] : (units.length ? "mixed" : ""), ht, ttc, tva: num(rec.tva) || 0, sumLines, basis, avgPrice };
 }
 
@@ -156,16 +235,23 @@ export function checkInvoice(rec, others = []) {
   const { sumLines, basis } = totalsOf(rec);
   const ht = num(rec.totalHT), tva = num(rec.tva) || 0, ttc = num(rec.totalTTC);
   const target = basis === "TTC" ? ttc : ht;
-  if ((rec.lines || []).length && target !== null && Math.abs(sumLines - target) > TOL)
+  const allTotals = (rec.lines || []).every(l => num(l.lineTotal) !== null || (num(l.quantity) !== null && num(l.unitPrice) !== null));
+  if ((rec.lines || []).length && allTotals && target !== null && Math.abs(sumLines - target) > TOL)
     issues.push(`Lines add up to ${fmtMAD(sumLines)}, but total ${basis} is ${fmtMAD(target)}`);
   if (ht !== null && ttc !== null && Math.abs(ht + tva - ttc) > TOL)
     issues.push(`HT ${fmtMAD(ht)} + TVA ${fmtMAD(tva)} ≠ TTC ${fmtMAD(ttc)}`);
-  if (!rec.invoiceNo) issues.push("No invoice number read");
-  if (!rec.invoiceDate) issues.push("No invoice date read");
-  if (rec.clientName && !/barite|bpi/i.test(rec.clientName)) issues.push(`Invoice is addressed to "${rec.clientName}", not BPI`);
-  if (rec.clientICE) {
-    if (!BPI_ICES.includes(digits(rec.clientICE))) issues.push(`Client ICE on invoice (${rec.clientICE}) does not match BPI's ICE ${BPI_ICES[0]}`);
-  } else issues.push("BPI's ICE is missing from the invoice");
+  (rec.doubts || []).forEach(d => issues.push(`Hard to read: ${d}, please check`));
+  if (!num(rec.totalTTC) && !num(rec.totalHT)) issues.push("No amount read");
+  if (!rec.invoiceDate) issues.push("No date read");
+  if (rec.docType === "bon") {
+    issues.push("Bon / receipt, not a formal invoice (no BPI ICE)");
+  } else {
+    if (!rec.invoiceNo) issues.push("No invoice number read");
+    if (rec.clientName && !/barite|bpi/i.test(rec.clientName)) issues.push(`Invoice is addressed to "${rec.clientName}", not BPI`);
+    if (rec.clientICE) {
+      if (!BPI_ICES.includes(digits(rec.clientICE))) issues.push(`Client ICE on invoice (${rec.clientICE}) does not match BPI's ICE ${BPI_ICES[0]}`);
+    } else issues.push("BPI's ICE is missing from the invoice");
+  }
   const dup = others.find(o => o.id !== rec.id && digits(o.invoiceNo) && digits(o.invoiceNo) === digits(rec.invoiceNo)
     && (o.supplierName || "").trim().toLowerCase() === (rec.supplierName || "").trim().toLowerCase());
   if (dup) issues.push(`Possible duplicate: invoice ${dup.invoiceNo} from ${dup.supplierName} already recorded`);
@@ -174,6 +260,12 @@ export function checkInvoice(rec, others = []) {
 
 export function summaryText(rec) {
   const t = totalsOf(rec);
+  if (!isBarite(rec)) {
+    const what = rec.expenseLabel || (rec.lines || []).map(l => l.designation).filter(Boolean).join(", ") || catOf(rec).long;
+    const q = t.qty && t.unit ? `, ${fmtQty(t.qty)} ${t.unit}${t.avgPrice !== null ? ` at ${fmtMAD(t.avgPrice)}/${t.unit}` : ""}` : "";
+    const ref = [rec.docType === "bon" ? "bon" : rec.invoiceNo && `facture ${rec.invoiceNo}`, rec.invoiceDate].filter(Boolean).join(", ");
+    return `${rec.supplierName || "Supplier"}: ${what}, ${fmtMAD(t.ttc)}${t.tva ? ` incl. ${fmtMAD(t.tva)} TVA` : ""}${q}${ref ? ` (${ref})` : ""}.`;
+  }
   const goods = (rec.lines || []).map(l => l.designation).filter(Boolean).join(", ") || "goods";
   const qty = t.qty ? `${fmtQty(t.qty)} ${t.unit || ""} of ${goods.toLowerCase()}` : goods.toLowerCase();
   const price = t.avgPrice !== null && t.qty ? ` at ${fmtMAD(t.avgPrice)}/${t.unit || "unit"}${t.basis === "TTC" ? " TTC" : ""}` : "";
@@ -206,15 +298,14 @@ async function urlToDataUrl(url) {
 const imgSize = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res({ w: i.naturalWidth, h: i.naturalHeight }); i.onerror = rej; i.src = src; });
 
 async function scanInvoice(b64) {
-  const [ex, exFuel] = (await Promise.all([urlToDataUrl("/invoice-example.jpg"), urlToDataUrl("/invoice-example-fuel.jpg")])).map(u => u.split(",")[1]);
+  const examples = (await Promise.all(["/invoice-example.jpg", "/invoice-example-fuel.jpg", "/invoice-example-bon.jpg", "/invoice-example-handwritten.jpg"].map(urlToDataUrl))).map(u => u.split(",")[1]);
   const resp = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": API_KEY, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
     body: JSON.stringify({
       model: OCR_MODEL, max_tokens: 1500, messages: [{
         role: "user", content: [
-          { type: "image", source: { type: "base64", media_type: "image/jpeg", data: ex } },
-          { type: "image", source: { type: "base64", media_type: "image/jpeg", data: exFuel } },
+          ...examples.map(data => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } })),
           { type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } },
           { type: "text", text: INVOICE_PROMPT },
         ]
@@ -226,6 +317,7 @@ async function scanInvoice(b64) {
   const txt = data.content.map(c => c.text || "").join("").replace(/```json|```/g, "").trim();
   const j = JSON.parse(txt.slice(txt.indexOf("{"), txt.lastIndexOf("}") + 1));
   j.lines = Array.isArray(j.lines) ? j.lines : [];
+  j.doubts = Array.isArray(j.doubts) ? j.doubts.filter(Boolean).map(String) : [];
   return j;
 }
 
@@ -275,7 +367,7 @@ export async function buildInvoicePdf(rec, imageDataUrl) {
     });
     return yy;
   };
-  const y1 = col(M, "Supplier", [["Type", catOf(rec).long], ["Name", rec.supplierName], ["Activity", rec.supplierDetails], ["Address", rec.supplierAddress], ["Tax status", rec.supplierTaxStatus], ["ICE", rec.supplierICE], ["CNSS", rec.supplierCNSS], ["Phone", rec.supplierPhone]]);
+  const y1 = col(M, "Supplier", [["Type", catOf(rec).long + (rec.expenseLabel ? ` - ${rec.expenseLabel}` : "")], ["Document", rec.docType === "bon" ? "Bon / receipt" : "Invoice"], ["Name", rec.supplierName], ["Activity", rec.supplierDetails], ["Address", rec.supplierAddress], ["Tax status", rec.supplierTaxStatus], ["ICE", rec.supplierICE], ["CNSS", rec.supplierCNSS], ["Phone", rec.supplierPhone]]);
   const y2 = col(W / 2 + 4, "Invoice", [["Facture N°", rec.invoiceNo], ["Date", rec.invoiceDate], ["Place", rec.place], ["Client", rec.clientName], ["Client ICE", rec.clientICE], ["Allocation", allocOf(rec.allocation)?.long || "Not assigned"]]);
   y = Math.max(y1, y2) + 5;
 
@@ -452,7 +544,7 @@ function AllocPicker({ value, onChange }) {
 function CategoryPicker({ value, onChange }) {
   const cur = value || "barite";
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 6 }}>
+    <div style={{ display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: 6 }}>
       {CATS.map(c => {
         const on = cur === c.id;
         return <button key={c.id} className="tapSm" onClick={e => { e.stopPropagation(); onChange(c.id); }} style={{ background: on ? c.color : "rgba(255,255,255,0.04)", border: on ? "none" : `0.5px solid ${C.border}`, borderRadius: 10, padding: "10px 4px", color: on ? "#000" : C.t2, fontWeight: 700, fontSize: 12 }}>{c.label}</button>;
@@ -760,7 +852,8 @@ export default function InvoiceModule({ notify }) {
     setSaving(true);
     try {
       const photoUrl = photoP.current ? await photoP.current : null;
-      const r = { ...draft, id: `INV-${Date.now()}`, createdAt: new Date().toISOString(), photoUrl: photoUrl || null };
+      // doubts were shown during review; once saved, the person has checked those fields
+      const r = { ...draft, doubts: [], id: `INV-${Date.now()}`, createdAt: new Date().toISOString(), photoUrl: photoUrl || null };
       r.issues = checkInvoice(r, list);
       // re-read latest list before writing so two phones don't overwrite each other
       setList(l => [r, ...l]);
@@ -851,6 +944,15 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
           {state === "error" && msg !== "Manual entry" && <div style={{ padding: "4px 18px", fontSize: 12, color: C.accent }}>{msg}</div>}
 
           <div style={{ padding: "10px 18px 0" }}><CategoryPicker value={rec.category} onChange={v => set("category", v)} /></div>
+          <div style={{ padding: "10px 18px 0", display: "grid", gridTemplateColumns: isBarite(rec) ? "1fr" : "1fr 1fr", gap: 10, alignItems: "end" }}>
+            {!isBarite(rec) && <Field label="What is it" value={rec.expenseLabel} onChange={e => set("expenseLabel", e.target.value)} highlight={!!rec.expenseLabel} />}
+            <div style={{ display: "flex", background: "rgba(255,255,255,0.05)", borderRadius: 11, padding: 3, border: `0.5px solid ${C.border}` }}>
+              {[["invoice", "Facture"], ["bon", "Bon"]].map(([id, label]) => {
+                const on = (rec.docType || "invoice") === id;
+                return <button key={id} onClick={() => set("docType", id)} style={{ flex: 1, background: on ? "rgba(255,255,255,0.16)" : "transparent", border: "none", borderRadius: 9, padding: "9px 6px", color: on ? C.t1 : C.t3, fontWeight: 700, fontSize: 12.5 }}>{label}</button>;
+              })}
+            </div>
+          </div>
           <div style={{ padding: "12px 18px" }}><SummaryCard rec={{ ...draft, issues: draftIssues }} /></div>
           <Divider />
           <div style={{ padding: "14px 18px", display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
@@ -913,12 +1015,13 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5 }}>
                 <div style={{ display: "flex", gap: 6 }}>
                   <Pill label={isBarite(r) ? "INVOICE" : catOf(r).label} color={catOf(r).color} small />
+                  {r.docType === "bon" && <Pill label="BON" color={C.t3} small />}
                   {n ? <Pill label={`${n} to review`} color={C.accent} small /> : <Pill label="checked" color={C.green} small />}
                   {allocOf(r.allocation) && <Pill label={allocOf(r.allocation).label} color={allocOf(r.allocation).color} small />}
                 </div>
                 <span style={{ fontSize: 11, color: C.t4 }}>{r.invoiceDate || new Date(r.createdAt).toLocaleDateString("en-GB")}</span>
               </div>
-              <div style={{ fontSize: 14, color: C.t1, fontWeight: 600 }}>{r.supplierName || "—"} · N° {r.invoiceNo || "—"}</div>
+              <div style={{ fontSize: 14, color: C.t1, fontWeight: 600 }}>{r.supplierName || "—"}{isBarite(r) ? ` · N° ${r.invoiceNo || "—"}` : r.expenseLabel ? ` · ${r.expenseLabel}` : ""}</div>
               <div style={{ fontSize: 12, color: C.t3, marginTop: 2 }}>{t.qty ? `${fmtQty(t.qty)} ${t.unit} · ` : ""}{t.avgPrice !== null && t.qty ? `${fmtQty(Math.round(t.avgPrice * 100) / 100)}/${t.unit} · ` : ""}<span style={{ color: C.green, fontWeight: 600 }}>{fmtMAD(t.ttc)}</span></div>
             </div>
             {isOpen && (
@@ -949,7 +1052,7 @@ function EMPTY() {
   return {
     supplierName: "", supplierDetails: "", supplierAddress: "", supplierTaxStatus: "", supplierICE: "", supplierCNSS: "", supplierPhone: "",
     invoiceNo: "", invoiceDate: "", place: "", clientName: "", clientICE: "", currency: "MAD",
-    category: "barite",
+    category: "barite", docType: "invoice", expenseLabel: "", doubts: [],
     lines: [{ designation: "", quantity: "", unit: "T", unitPrice: "", priceBasis: "HT", lineTotal: "" }],
     totalHT: "", tva: "", totalTTC: "", amountInWords: "", notes: "", allocation: "",
   };
