@@ -1237,19 +1237,61 @@ export default function App() {
     sendWhatsApp(msg);
   }
 
+  // ─── Auto-update: compare with the deployed version ───
+  const [newVersion,setNewVersion] = useState(false);
+  useEffect(()=>{
+    let hiddenAt=0;
+    const check=async()=>{
+      try{
+        const r=await fetch("/version.json?t="+Date.now(),{cache:"no-store"}); const v=await r.json();
+        if(v.version && v.version!==__APP_VERSION__){ setNewVersion(true); return true; }
+      }catch{/* offline */}
+      return false;
+    };
+    const onVis=async()=>{
+      if(document.hidden){ hiddenAt=Date.now(); return; }
+      // reopened after 10+ min away: update straight away (not after a quick trip to the camera)
+      if(await check() && hiddenAt && Date.now()-hiddenAt>10*60*1000) location.reload();
+    };
+    check(); const t=setInterval(check,5*60*1000);
+    document.addEventListener("visibilitychange",onVis);
+    return()=>{clearInterval(t);document.removeEventListener("visibilitychange",onVis);};
+  },[]);
   const [logLimit,setLogLimit] = useState(LOG_PAGE);
   const [logMore,setLogMore]   = useState(false);
+  const knownIds = useRef(null);
   useEffect(()=>{
     let unsub=()=>{}, alive=true;
     migrateOldLog().then(()=>{
       if(!alive) return;
       const q=query(collection(_db,"bpi"),orderBy("_logTs","desc"),limit(logLimit));
-      unsub=onSnapshot(q,snap=>{setLog(snap.docs.map(d=>d.data().entry).filter(Boolean));setLogMore(snap.size>=logLimit);},async e=>{console.error("log listener:",e.message);try{const r=await window.storage.get(LOG_KEY,true);setLog(JSON.parse(r.value)||[]);}catch{/* nothing */}});
+      unsub=onSnapshot(q,snap=>{const es=snap.docs.map(d=>d.data().entry).filter(Boolean);knownIds.current=new Set(es.map(e=>e.id));setLog(es);setLogMore(snap.size>=logLimit);},async e=>{console.error("log listener:",e.message);try{const r=await window.storage.get(LOG_KEY,true);setLog(JSON.parse(r.value)||[]);}catch{/* nothing */}});
     });
     return()=>{alive=false;unsub();};
   },[logLimit]);
+  // Bridge: phones still running an old copy of the app save into the old single log
+  // document. Copy any entry found there that the new log doesn't have yet.
+  useEffect(()=>{
+    let busy=false;
+    const un=onSnapshot(doc(_db,"bpi",LOG_KEY),async snap=>{
+      if(busy||!snap.exists()) return; busy=true;
+      try{
+        for(let i=0;i<30 && !knownIds.current;i++) await new Promise(r=>setTimeout(r,500)); // wait for the new log
+        const arr=JSON.parse(snap.data().value||"[]");
+        for(const [i,e] of arr.entries()){
+          if(!e?.id||knownIds.current?.has(e.id)) continue;
+          const r=logRef(e.id); const ex=await getDoc(r);
+          if(!ex.exists()) await setDoc(r,{_logTs:entryTs(e,i),entry:e}); // deleted entries leave a marker, so they stay deleted
+          knownIds.current?.add(e.id);
+        }
+      }catch(err){console.warn("log bridge:",err.message);}
+      busy=false;
+    },()=>{});
+    return un;
+  },[]);
   async function addLog(entry){setLog(l=>[entry,...l]);await setDoc(logRef(entry.id),{_logTs:Date.now(),entry});}
-  async function deleteLog(id){setLog(l=>l.filter(e=>e.id!==id));await deleteDoc(logRef(id));}
+  // keep a marker (no _logTs, so it's hidden) so the bridge never re-imports a deleted entry
+  async function deleteLog(id){setLog(l=>l.filter(e=>e.id!==id));await setDoc(logRef(id),{deleted:true,deletedAt:Date.now()});}
   async function fixAllSampleStatuses(){
     const b=writeBatch(_db);
     log.filter(e=>e.type==="sample").forEach(e=>b.set(logRef(e.id),{entry:{...e,stageHistory:e.stageHistory?.map(sh=>({...sh,label:"Collected",stage:"collected"}))}},{merge:true}));
@@ -1315,6 +1357,9 @@ export default function App() {
 
         {/* ── TAB BAR ─────────────────────────────────────────── */}
         <div style={{padding:"14px 14px 4px"}}>
+          {newVersion && (
+            <button onClick={()=>location.reload()} style={{width:"100%",marginBottom:12,background:C.blue,border:"none",borderRadius:14,padding:"12px",color:"#000",fontWeight:700,fontSize:14}}>↻ New version available, tap to update</button>
+          )}
           <div style={{display:"flex",gap:4,background:"rgba(255,255,255,0.04)",backdropFilter:"blur(10px)",borderRadius:18,border:`0.5px solid ${C.border}`,padding:4}}>
             {TABS.map(tab=>{
               const active=mode===tab.id;

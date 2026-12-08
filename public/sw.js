@@ -1,4 +1,4 @@
-const CACHE = "bpi-tracker-v2";
+const CACHE = "bpi-tracker-v3";
 const ASSETS = ["/", "/index.html", "/logo.png", "/manifest.json"];
 
 self.addEventListener("install", e => {
@@ -14,6 +14,9 @@ self.addEventListener("activate", e => {
 });
 
 self.addEventListener("fetch", e => {
+  const url = new URL(e.request.url);
+  // Only handle our own GET requests; never cache the version file
+  if (e.request.method !== "GET" || url.origin !== self.location.origin || url.pathname === "/version.json") return;
   // Network first, fall back to cache for navigation requests
   if (e.request.mode === "navigate") {
     e.respondWith(
