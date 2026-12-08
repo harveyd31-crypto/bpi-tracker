@@ -882,7 +882,7 @@ export default function InvoiceModule({ notify }) {
       r.issues = checkInvoice(r, list);
       // re-read latest list before writing so two phones don't overwrite each other
       setList(l => [r, ...l]);
-      await putInvoice(r);
+      putInvoice(r).catch(e => alert("Invoice not saved: " + e.message)); // queued offline, sent when signal returns
       const t = totalsOf(r);
       notify(`🧾 INVOICE RECORDED
 --------------------
@@ -902,14 +902,14 @@ ${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Chec
   }
 
   async function pdf(r) { setBusy(r.id); try { await sharePdf(r); setCopied(r.id); setTimeout(() => setCopied(null), 4000); } catch (e) { alert("PDF failed: " + e.message); } finally { setBusy(null); } }
-  async function del(id) { setList(l => l.filter(x => x.id !== id)); setConfirmDel(null); await _fs.deleteDoc(invRef(id)); }
+  async function del(id) { setList(l => l.filter(x => x.id !== id)); setConfirmDel(null); _fs.deleteDoc(invRef(id)).catch(() => {}); }
   async function setField(id, key, value) {
     setList(l => l.map(r => r.id === id ? { ...r, [key]: value } : r));
-    await _fs.setDoc(invRef(id), { rec: { [key]: value } }, { merge: true });
+    _fs.setDoc(invRef(id), { rec: { [key]: value } }, { merge: true }).catch(() => {});
   }
   async function setAllocation(id, value) {
     setList(l => l.map(r => r.id === id ? { ...r, allocation: value } : r));
-    await _fs.setDoc(invRef(id), { rec: { allocation: value } }, { merge: true });
+    _fs.setDoc(invRef(id), { rec: { allocation: value } }, { merge: true }).catch(() => {});
   }
   const sorted = [...list].sort(byDateDesc);
 

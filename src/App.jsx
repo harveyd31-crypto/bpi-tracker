@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { initializeApp } from "firebase/app";
-import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, query, orderBy, limit, onSnapshot, writeBatch } from "firebase/firestore";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, deleteDoc, collection, query, orderBy, limit, onSnapshot, writeBatch } from "firebase/firestore";
 import InvoiceModule from "./InvoiceModule.jsx";
 
 // ─── Firebase ─────────────────────────────────────────────────────────────────
@@ -13,11 +13,18 @@ const firebaseConfig = {
   appId: "1:798502862536:web:ff49a69f54b5f4b3e9effd"
 };
 const _app = initializeApp(firebaseConfig);
-const _db  = getFirestore(_app);
+// Offline-first: data is kept on the phone (IndexedDB). Saves made without signal are queued
+// there, survive the app being closed, and upload automatically when the connection returns.
+let _dbTmp;
+try { _dbTmp = initializeFirestore(_app, { localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }) }); }
+catch (e) { console.warn("offline cache unavailable:", e.message); _dbTmp = initializeFirestore(_app, {}); }
+const _db = _dbTmp;
+// Writes resolve only when the server confirms; offline that never happens, so never wait for it.
+const saveLater = p => { p.catch(e => { console.error("save failed:", e.message); window.dispatchEvent(new CustomEvent("bpi-save-error", { detail: e.message })); }); };
 window.storage = {
   get:    async k => { const s=await getDoc(doc(_db,"bpi",k)); if(!s.exists()) throw new Error("not found"); return {key:k,value:s.data().value}; },
-  set:    async (k,v) => { await setDoc(doc(_db,"bpi",k),{value:v,updatedAt:Date.now()}); return {key:k,value:v}; },
-  delete: async k => { await deleteDoc(doc(_db,"bpi",k)); return {key:k,deleted:true}; },
+  set:    async (k,v) => { saveLater(setDoc(doc(_db,"bpi",k),{value:v,updatedAt:Date.now()})); return {key:k,value:v}; },
+  delete: async k => { saveLater(deleteDoc(doc(_db,"bpi",k))); return {key:k,deleted:true}; },
   // live updates for one key (replaces polling: only charged when it changes)
   watch:  (k, cb) => onSnapshot(doc(_db,"bpi",k), () => cb(), () => {}),
 };
@@ -1260,12 +1267,20 @@ export default function App() {
   const [logLimit,setLogLimit] = useState(LOG_PAGE);
   const [logMore,setLogMore]   = useState(false);
   const knownIds = useRef(null);
+  const [pending,setPending] = useState(0);
+  const [online,setOnline]   = useState(navigator.onLine);
+  useEffect(()=>{
+    const on=()=>setOnline(true), off=()=>setOnline(false);
+    const err=e=>alert("Not saved: "+e.detail);
+    window.addEventListener("online",on); window.addEventListener("offline",off); window.addEventListener("bpi-save-error",err);
+    return()=>{window.removeEventListener("online",on);window.removeEventListener("offline",off);window.removeEventListener("bpi-save-error",err);};
+  },[]);
   useEffect(()=>{
     let unsub=()=>{}, alive=true;
     migrateOldLog().then(()=>{
       if(!alive) return;
       const q=query(collection(_db,"bpi"),orderBy("_logTs","desc"),limit(logLimit));
-      unsub=onSnapshot(q,snap=>{const es=snap.docs.map(d=>d.data().entry).filter(Boolean);knownIds.current=new Set(es.map(e=>e.id));setLog(es);setLogMore(snap.size>=logLimit);},async e=>{console.error("log listener:",e.message);try{const r=await window.storage.get(LOG_KEY,true);setLog(JSON.parse(r.value)||[]);}catch{/* nothing */}});
+      unsub=onSnapshot(q,{includeMetadataChanges:true},snap=>{const es=snap.docs.map(d=>d.data().entry).filter(Boolean);knownIds.current=new Set(es.map(e=>e.id));setLog(es);setLogMore(snap.size>=logLimit);setPending(snap.docs.filter(d=>d.metadata.hasPendingWrites).length);},async e=>{console.error("log listener:",e.message);try{const r=await window.storage.get(LOG_KEY,true);setLog(JSON.parse(r.value)||[]);}catch{/* nothing */}});
     });
     return()=>{alive=false;unsub();};
   },[logLimit]);
@@ -1289,9 +1304,9 @@ export default function App() {
     },()=>{});
     return un;
   },[]);
-  async function addLog(entry){setLog(l=>[entry,...l]);await setDoc(logRef(entry.id),{_logTs:Date.now(),entry});}
+  async function addLog(entry){setLog(l=>[entry,...l]);saveLater(setDoc(logRef(entry.id),{_logTs:Date.now(),entry}));}
   // keep a marker (no _logTs, so it's hidden) so the bridge never re-imports a deleted entry
-  async function deleteLog(id){setLog(l=>l.filter(e=>e.id!==id));await setDoc(logRef(id),{deleted:true,deletedAt:Date.now()});}
+  async function deleteLog(id){setLog(l=>l.filter(e=>e.id!==id));saveLater(setDoc(logRef(id),{deleted:true,deletedAt:Date.now()}));}
   async function fixAllSampleStatuses(){
     const b=writeBatch(_db);
     log.filter(e=>e.type==="sample").forEach(e=>b.set(logRef(e.id),{entry:{...e,stageHistory:e.stageHistory?.map(sh=>({...sh,label:"Collected",stage:"collected"}))}},{merge:true}));
@@ -1308,7 +1323,7 @@ export default function App() {
       return updated;
     });
     setLog(u);
-    const e=u.find(x=>x.id===id); if(e) await setDoc(logRef(id),{entry:e},{merge:true});
+    const e=u.find(x=>x.id===id); if(e) saveLater(setDoc(logRef(id),{entry:e},{merge:true}));
   }
 
   const TABS=[
@@ -1348,10 +1363,11 @@ export default function App() {
               <div style={{fontSize:10,color:C.accent,letterSpacing:"0.14em",textTransform:"uppercase",fontWeight:700,marginBottom:1}}>Field Operations</div>
               <div style={{fontSize:17,fontWeight:700,letterSpacing:"-0.03em",color:C.t1}}>BPI Tracker</div>
             </div>
-            <div style={{display:"flex",alignItems:"center",gap:5,background:"rgba(48,209,88,0.09)",border:"0.5px solid rgba(48,209,88,0.22)",borderRadius:20,padding:"5px 10px"}}>
-              <div style={{width:5,height:5,borderRadius:"50%",background:C.green,animation:"pulse 2s infinite"}}/>
-              <span style={{fontSize:10,color:C.green,fontWeight:700,letterSpacing:"0.08em"}}>LIVE</span>
-            </div>
+            {(()=>{const col=!online?C.red:pending?C.accent:C.green;const label=!online?(pending?`OFFLINE · ${pending}`:"OFFLINE"):pending?`SENDING · ${pending}`:"LIVE";return(
+            <div style={{display:"flex",alignItems:"center",gap:5,whiteSpace:"nowrap",flexShrink:0,background:`${col}17`,border:`0.5px solid ${col}38`,borderRadius:20,padding:"5px 10px"}}>
+              <div style={{width:5,height:5,borderRadius:"50%",background:col,animation:"pulse 2s infinite"}}/>
+              <span style={{fontSize:10,color:col,fontWeight:700,letterSpacing:"0.08em"}}>{label}</span>
+            </div>);})()}
           </div>
         </div>
 
