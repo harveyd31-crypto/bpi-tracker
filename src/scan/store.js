@@ -4,7 +4,7 @@
 //   scandoc-<id>         encrypted document info + thumb  {_scanTs, enc}
 //   scanpage-<pid>-<k>   encrypted page image, in chunks  {data}
 import { initializeApp, getApps } from "firebase/app";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, deleteDoc, collection, query, orderBy, onSnapshot } from "firebase/firestore";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, getDocs, setDoc, deleteDoc, collection, query, orderBy, limit, onSnapshot } from "firebase/firestore";
 import { deriveKey, encryptBytes, decryptBytes, encryptJSON, decryptJSON, randomBytes, b64 } from "./crypto.js";
 
 const firebaseConfig = {
@@ -46,6 +46,10 @@ export async function createDeviceVault() {
 }
 export async function checkKey(key, meta) {
   try { return (await decryptJSON(key, meta.check)) === CHECK; } catch { return false; }
+}
+export async function hasAnyDocs() {
+  const q = await getDocs(query(collection(db, "bpi"), orderBy("_scanTs", "desc"), limit(1)));
+  return !q.empty;
 }
 export async function resetVault() {
   await deleteDoc(ref("scan-meta"));

@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { jsPDF } from "jspdf";
 import { loadImage, detectQuad, warp, FULL } from "../docscan.js";
 import { FILTERS, applyFilter, rotate90, canvasToBlob, thumbDataUrl } from "./imageTools.js";
-import { getMeta, unlock, createDeviceVault, checkKey, resetVault, watchFolders, saveFolders, watchDocs, saveDoc, updateDoc, deleteDocument, deletePages, loadPage } from "./store.js";
+import { getMeta, unlock, createDeviceVault, checkKey, resetVault, hasAnyDocs, watchFolders, saveFolders, watchDocs, saveDoc, updateDoc, deleteDocument, deletePages, loadPage } from "./store.js";
 import { importKey, exportKey } from "./crypto.js";
 
 // ─── Look ─────────────────────────────────────────────────────────────────────
@@ -73,11 +73,11 @@ function Restore({ meta, onKey }) {
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", justifyContent: "center", padding: "0 28px", maxWidth: 420, margin: "0 auto" }}>
       <div style={{ display: "flex", justifyContent: "center", marginBottom: 18 }}><Logo size={60} /></div>
       <div style={{ textAlign: "center", fontSize: 24, fontWeight: 800, color: C.t1 }}>BPI Scan</div>
-      <div style={{ textAlign: "center", fontSize: 14, color: C.t3, margin: "6px 0 24px", lineHeight: 1.5 }}>{legacy ? "Enter your passcode once on this phone" : "Enter your backup code once on this phone (Settings on your other phone)"}</div>
+      <div style={{ textAlign: "center", fontSize: 14, color: C.t3, margin: "6px 0 24px", lineHeight: 1.5 }}>{legacy ? "Enter your passcode once on this phone" : "Documents were saved with a key from another copy of BPI Scan. Enter that copy's backup code (⚙ Settings → Show backup code), or start fresh."}</div>
       <input type={legacy ? "password" : "text"} autoFocus value={code} onChange={e => setCode(e.target.value)} placeholder={legacy ? "Passcode" : "Backup code"} style={{ width: "100%", boxSizing: "border-box", background: C.card2, border: `1px solid ${C.border}`, borderRadius: 14, padding: "15px 16px", color: C.t1, fontSize: 16, outline: "none", marginBottom: 12 }} />
       <button onClick={go} disabled={busy} style={{ ...btn(C.teal, "#00201C"), padding: 16 }}>{busy ? "…" : "Open"}</button>
       {err && <div style={{ color: C.red, fontSize: 13, textAlign: "center", marginTop: 12 }}>{err}</div>}
-      <button onClick={fresh} style={{ background: "none", border: "none", color: C.t4, fontSize: 12, marginTop: 26 }}>Start fresh instead</button>
+      <button onClick={fresh} style={{ ...btn(), marginTop: 14, color: C.t2 }}>Start fresh</button>
     </div>
   );
 }
@@ -379,6 +379,13 @@ export default function ScanApp() {
         try { const k = await createDeviceVault(); localStorage.setItem(KEY_LS, await exportKey(k)); keyRef.current = k; setPhase("app"); return; }
         catch { m = await getMeta(); }
       }
+      // A key exists elsewhere but nothing was ever saved with it: just start fresh here, no code needed
+      try {
+        if (!(await hasAnyDocs())) {
+          await resetVault();
+          const k = await createDeviceVault(); localStorage.setItem(KEY_LS, await exportKey(k)); keyRef.current = k; setPhase("app"); return;
+        }
+      } catch { /* offline: fall through to the code screen */ }
       setMeta(m); setPhase("lock");
     })();
   }, []);
