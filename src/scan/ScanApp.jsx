@@ -2,8 +2,8 @@ import { useState, useEffect, useRef } from "react";
 import { jsPDF } from "jspdf";
 import { loadImage, detectQuad, warp, FULL } from "../docscan.js";
 import { FILTERS, applyFilter, rotate90, canvasToBlob, thumbDataUrl } from "./imageTools.js";
-import { getMeta, createVault, unlock, watchFolders, saveFolders, watchDocs, saveDoc, updateDoc, deleteDocument, deletePages, loadPage } from "./store.js";
-import { importKey, exportKey, decryptJSON } from "./crypto.js";
+import { getMeta, unlock, createDeviceVault, checkKey, resetVault, watchFolders, saveFolders, watchDocs, saveDoc, updateDoc, deleteDocument, deletePages, loadPage } from "./store.js";
+import { importKey, exportKey } from "./crypto.js";
 
 // ─── Look ─────────────────────────────────────────────────────────────────────
 const C = {
@@ -21,43 +21,32 @@ function Logo({ size = 30 }) {
   return <img src="/scan-mark.png" alt="" style={{ height: size, width: "auto", display: "block" }} />;
 }
 
-// ─── Lock screen ──────────────────────────────────────────────────────────────
-function Lock({ meta, onUnlocked }) {
-  const creating = !meta;
-  const [p1, setP1] = useState(""), [p2, setP2] = useState("");
-  const [remember, setRemember] = useState(true);
-  const [busy, setBusy] = useState(false), [err, setErr] = useState("");
+// ─── Restore screen (only when this phone has no key for an existing vault) ────
+function Restore({ meta, onKey }) {
+  const legacy = !!meta.salt; // older passcode-based vault
+  const [code, setCode] = useState(""), [busy, setBusy] = useState(false), [err, setErr] = useState("");
   async function go() {
-    setErr("");
-    if (creating) {
-      if (p1.length < 6) return setErr("Use at least 6 characters.");
-      if (p1 !== p2) return setErr("The two passcodes don't match.");
-    }
-    setBusy(true);
+    setBusy(true); setErr("");
     try {
-      const key = creating ? await createVault(p1) : await unlock(p1, meta);
-      if (!key) { setErr("Wrong passcode."); setBusy(false); return; }
-      if (remember) localStorage.setItem(KEY_LS, await exportKey(key)); else localStorage.removeItem(KEY_LS);
-      onUnlocked(key);
-    } catch (e) { setErr(e.message); setBusy(false); }
+      const key = legacy ? await unlock(code, meta) : await importKey(code.replace(/\s+/g, ""));
+      if (key && await checkKey(key, meta)) { localStorage.setItem(KEY_LS, await exportKey(key)); onKey(key); return; }
+      setErr(legacy ? "Wrong passcode." : "This code doesn't match.");
+    } catch { setErr("This code doesn't match."); }
+    setBusy(false);
   }
-  const inp = { width: "100%", boxSizing: "border-box", background: C.card2, border: `1px solid ${C.border}`, borderRadius: 14, padding: "15px 16px", color: C.t1, fontSize: 17, outline: "none", marginBottom: 10 };
+  async function fresh() {
+    if (!confirm("Start fresh on this phone? Documents saved with the old key will stay unreadable.")) return;
+    await resetVault(); location.reload();
+  }
   return (
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", justifyContent: "center", padding: "0 28px", maxWidth: 420, margin: "0 auto" }}>
-      <div style={{ display: "flex", justifyContent: "center", marginBottom: 18 }}><Logo size={64} /></div>
-      <div style={{ textAlign: "center", fontSize: 26, fontWeight: 800, color: C.t1, letterSpacing: "-0.03em" }}>BPI Scan</div>
-      <div style={{ textAlign: "center", fontSize: 14, color: C.t3, margin: "6px 0 28px" }}>{creating ? "Choose a passcode to lock your documents" : "Enter your passcode"}</div>
-      <input type="password" autoFocus placeholder="Passcode" value={p1} onChange={e => setP1(e.target.value)} onKeyDown={e => e.key === "Enter" && !creating && go()} style={inp} />
-      {creating && <input type="password" placeholder="Confirm passcode" value={p2} onChange={e => setP2(e.target.value)} onKeyDown={e => e.key === "Enter" && go()} style={inp} />}
-      <button onClick={() => setRemember(!remember)} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "none", border: "none", color: C.t2, fontSize: 14, padding: "8px 2px 16px" }}>
-        <span>Keep unlocked on this phone</span>
-        <span style={{ width: 44, height: 26, borderRadius: 13, background: remember ? C.teal : "rgba(255,255,255,0.15)", position: "relative" }}>
-          <span style={{ position: "absolute", top: 3, left: remember ? 21 : 3, width: 20, height: 20, borderRadius: "50%", background: "#fff", transition: "left .2s" }} />
-        </span>
-      </button>
-      <button onClick={go} disabled={busy} style={{ ...btn(C.teal, "#00201C"), padding: 16, fontSize: 16 }}>{busy ? "…" : creating ? "Create & open" : "Unlock"}</button>
+      <div style={{ display: "flex", justifyContent: "center", marginBottom: 18 }}><Logo size={60} /></div>
+      <div style={{ textAlign: "center", fontSize: 24, fontWeight: 800, color: C.t1 }}>BPI Scan</div>
+      <div style={{ textAlign: "center", fontSize: 14, color: C.t3, margin: "6px 0 24px", lineHeight: 1.5 }}>{legacy ? "Enter your passcode once on this phone" : "Enter your backup code once on this phone (Settings on your other phone)"}</div>
+      <input type={legacy ? "password" : "text"} autoFocus value={code} onChange={e => setCode(e.target.value)} placeholder={legacy ? "Passcode" : "Backup code"} style={{ width: "100%", boxSizing: "border-box", background: C.card2, border: `1px solid ${C.border}`, borderRadius: 14, padding: "15px 16px", color: C.t1, fontSize: 16, outline: "none", marginBottom: 12 }} />
+      <button onClick={go} disabled={busy} style={{ ...btn(C.teal, "#00201C"), padding: 16 }}>{busy ? "…" : "Open"}</button>
       {err && <div style={{ color: C.red, fontSize: 13, textAlign: "center", marginTop: 12 }}>{err}</div>}
-      {creating && <div style={{ color: C.t4, fontSize: 12, textAlign: "center", marginTop: 18, lineHeight: 1.5 }}>Documents are encrypted on your phone with this passcode. If you forget it, they cannot be recovered.</div>}
+      <button onClick={fresh} style={{ background: "none", border: "none", color: C.t4, fontSize: 12, marginTop: 26 }}>Start fresh instead</button>
     </div>
   );
 }
@@ -92,138 +81,87 @@ function CornerEditor({ src, corners, setCorners }) {
   );
 }
 
-// ─── Capture flow: crop → filter → more pages → save ─────────────────────────
-function Capture({ initialFiles, folders, defaultFolder, appendTo, onCancel, onSaved, keyRef }) {
-  const [queue, setQueue] = useState(initialFiles);      // files waiting to be cropped
-  const [crop, setCrop] = useState(null);                // {img, src, corners, auto}
-  const [page, setPage] = useState(null);                // {warped, filter, url}
-  const [pages, setPages] = useState([]);                // finished: {canvas, url}
-  const [step, setStep] = useState("load");              // load | crop | filter | save
-  const [filter, setFilter] = useState("scan");
-  const [title, setTitle] = useState(defaultTitle());
-  const [folder, setFolder] = useState(defaultFolder || folders[0]?.id || "personal");
+// ─── Quick capture: photo → (adjust corners) → Save ──────────────────────────
+function Capture({ initialFiles, folder, appendTo, onCancel, onSaved, keyRef }) {
+  const [queue, setQueue] = useState(initialFiles);
+  const [crop, setCrop] = useState(null);       // {img, src, corners, auto}
+  const [pages, setPages] = useState([]);       // {canvas, url}
+  const [filter, setFilter] = useState(() => localStorage.getItem("bpiscan-filter") || "scan");
+  const [rot, setRot] = useState(0);
   const [busy, setBusy] = useState(false);
-  const cam = useRef(null), imp = useRef(null);
+  const [waiting, setWaiting] = useState(false);
+  const cam = useRef(null);
 
+  // open the next photo in the queue
   useEffect(() => {
-    if (step !== "load") return;
-    if (!queue.length) { setStep(pages.length ? "save" : "cancel"); return; }
+    if (crop || !queue.length) return;
     let dead = false;
     (async () => {
       const src = URL.createObjectURL(queue[0]);
       try {
-        const img = await loadImage(src);
-        const { corners } = detectQuad(img);
-        if (dead) return;
-        setCrop({ img, src, corners, auto: corners.map(c => [...c]) }); setStep("crop");
+        const img = await loadImage(src); const { corners } = detectQuad(img);
+        if (!dead) { setCrop({ img, src, corners, auto: corners.map(c => [...c]) }); setRot(0); }
       } catch { if (!dead) alert("Could not open this image."); }
-      if (!dead) setQueue(q => q.slice(1)); // take it off the queue only once it's open
+      if (!dead) setQueue(q => q.slice(1));
     })();
     return () => { dead = true; };
-  }, [step, queue]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (step === "cancel") onCancel(); }, [step]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [queue, crop]);
+  useEffect(() => { if (!crop && !queue.length && !pages.length && !waiting) onCancel(); }, [crop, queue, pages, waiting]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function render(warped, f) { const c = applyFilter(warped, f); return { canvas: c, url: c.toDataURL("image/jpeg", 0.85) }; }
-  async function doCrop() {
+  function finish() { // straighten + filter the current photo, return the page
+    let c = warp(crop.img, crop.corners, 2000);
+    for (let k = 0; k < rot % 4; k++) c = rotate90(c);
+    c = applyFilter(c, filter);
+    URL.revokeObjectURL(crop.src);
+    return { canvas: c, url: c.toDataURL("image/jpeg", 0.85) };
+  }
+  async function addPage() {
     setBusy(true); await new Promise(r => setTimeout(r, 20));
-    const warped = warp(crop.img, crop.corners, 2000);
-    URL.revokeObjectURL(crop.src); setCrop(null);
-    setPage({ warped, ...render(warped, filter) }); setStep("filter"); setBusy(false);
+    const pg = finish(); setPages(ps => [...ps, pg]); setCrop(null); setBusy(false);
+    setWaiting(true); cam.current?.click();
   }
-  function pickFilter(f) { setFilter(f); setPage(p => ({ ...p, ...render(p.warped, f) })); }
-  function rotate() { setPage(p => { const w = rotate90(p.warped); return { warped: w, ...render(w, filter) }; }); }
-  function keepPage(next) {
-    setPages(ps => [...ps, { canvas: page.canvas, url: page.url }]); setPage(null);
-    if (next === "camera") { setStep("save"); cam.current?.click(); }
-    else if (next === "import") { setStep("save"); imp.current?.click(); }
-    else setStep("load");
-  }
-  const addFiles = fl => { const arr = [...fl]; if (arr.length) { setQueue(q => [...q, ...arr]); setStep("load"); } else setStep("load"); };
-
   async function save() {
-    setBusy(true);
+    setBusy(true); await new Promise(r => setTimeout(r, 20));
     try {
-      const blobs = await Promise.all(pages.map(p => canvasToBlob(p.canvas)));
-      const info = appendTo
-        ? { ...appendTo }
-        : { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: title.trim() || defaultTitle(), folder, createdAt: Date.now(), thumb: thumbDataUrl(pages[0].canvas), pages: [] };
+      const all = crop ? [...pages, finish()] : pages;
+      const blobs = await Promise.all(all.map(p => canvasToBlob(p.canvas)));
+      const info = appendTo ? { ...appendTo }
+        : { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: defaultTitle(), folder, createdAt: Date.now(), thumb: thumbDataUrl(all[0].canvas), pages: [] };
       const saved = await saveDoc(keyRef.current, info, blobs);
-      onSaved(saved, pages.map(p => p.url));
+      onSaved(saved, all.map(p => p.url));
     } catch (e) { alert("Could not save: " + e.message); setBusy(false); }
   }
-
-  const header = (label, right) => (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 16px" }}>
-      <button onClick={onCancel} style={{ ...btn(), padding: "8px 13px", fontSize: 13, color: C.t2 }}>Cancel</button>
-      <div style={{ color: C.t1, fontWeight: 700 }}>{label}</div>
-      <div style={{ minWidth: 70, textAlign: "right" }}>{right}</div>
-    </div>
-  );
-  const strip = pages.length > 0 && (
-    <div style={{ display: "flex", gap: 8, overflowX: "auto", padding: "4px 16px 10px" }}>
-      {pages.map((p, i) => (
-        <div key={i} style={{ position: "relative", flexShrink: 0 }}>
-          <img src={p.url} alt="" style={{ height: 64, borderRadius: 6, border: `1px solid ${C.border}` }} />
-          <button onClick={() => setPages(ps => ps.filter((_, j) => j !== i))} style={{ position: "absolute", top: -6, right: -6, width: 20, height: 20, borderRadius: 10, border: "none", background: C.red, color: "#fff", fontSize: 12, lineHeight: "20px", padding: 0 }}>×</button>
-        </div>
-      ))}
-    </div>
-  );
-  const pageNo = pages.length + 1;
+  const pickFilter = f => { setFilter(f); localStorage.setItem("bpiscan-filter", f); };
+  const more = queue.length > 0;
 
   return (
-    <div style={{ position: "fixed", inset: 0, background: C.bg, zIndex: 50, overflowY: "auto" }}>
-      <input ref={cam} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => { addFiles(e.target.files); e.target.value = ""; }} />
-      <input ref={imp} type="file" accept="image/*" multiple style={{ display: "none" }} onChange={e => { addFiles(e.target.files); e.target.value = ""; }} />
-
-      {(step === "load" || busy && step !== "save") && <div style={{ color: C.t3, textAlign: "center", paddingTop: "40vh" }}>Preparing page…</div>}
-
-      {step === "crop" && crop && !busy && (<>
-        {header(`Page ${pageNo} · corners`)}
-        {strip}
-        <div style={{ padding: "0 12px" }}><CornerEditor src={crop.src} corners={crop.corners} setCorners={c => setCrop(p => ({ ...p, corners: c }))} /></div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, padding: "14px 16px 0" }}>
-          <button style={btn()} onClick={() => setCrop(p => ({ ...p, corners: p.auto.map(c => [...c]) }))}>✨ Auto</button>
-          <button style={btn()} onClick={() => setCrop(p => ({ ...p, corners: FULL.map(c => [...c]) }))}>⤢ Full photo</button>
+    <div style={{ position: "fixed", inset: 0, background: C.bg, zIndex: 50, display: "flex", flexDirection: "column" }}>
+      <input ref={cam} type="file" accept="image/*" capture="environment" style={{ display: "none" }}
+        onChange={e => { const f = [...e.target.files]; e.target.value = ""; setWaiting(false); if (f.length) setQueue(q => [...q, ...f]); }} />
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 16px 8px" }}>
+        <button onClick={onCancel} style={{ ...btn(), padding: "8px 13px", fontSize: 13, color: C.t2 }}>Cancel</button>
+        <div style={{ display: "flex", gap: 6 }}>
+          {pages.map((p, i) => <img key={i} src={p.url} alt="" style={{ height: 34, borderRadius: 4, border: `1px solid ${C.border}` }} />)}
         </div>
-        <div style={{ padding: "10px 16px 30px" }}><button style={{ ...btn(C.teal, "#00201C"), width: "100%", padding: 16, fontSize: 16 }} onClick={doCrop}>Crop ›</button></div>
-      </>)}
-
-      {step === "filter" && page && !busy && (<>
-        {header(`Page ${pageNo}`, <button onClick={rotate} style={{ ...btn(), padding: "8px 12px", fontSize: 13 }}>↻</button>)}
-        {strip}
-        <div style={{ display: "flex", justifyContent: "center", padding: "0 16px" }}>
-          <img src={page.url} alt="" style={{ maxWidth: "100%", maxHeight: "56vh", borderRadius: 8, boxShadow: "0 10px 40px rgba(0,0,0,.5)" }} />
+        <button disabled={!crop} onClick={() => setRot(r => r + 1)} style={{ ...btn(), padding: "8px 12px", fontSize: 14, opacity: crop ? 1 : 0.3 }}>↻{rot % 4 ? ` ${(rot % 4) * 90}°` : ""}</button>
+      </div>
+      <div style={{ flex: 1, minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: "0 12px" }}>
+        {busy ? <div style={{ color: C.t3 }}>Saving…</div>
+          : crop ? <CornerEditor src={crop.src} corners={crop.corners} setCorners={c => setCrop(p => ({ ...p, corners: c }))} />
+          : pages.length ? <img src={pages[pages.length - 1].url} alt="" style={{ maxWidth: "100%", maxHeight: "60vh", borderRadius: 8 }} />
+          : <div style={{ color: C.t3 }}>Opening…</div>}
+      </div>
+      <div style={{ padding: "10px 16px 26px" }}>
+        {crop && <div style={{ display: "flex", gap: 6, justifyContent: "center", marginBottom: 10, flexWrap: "wrap" }}>
+          {FILTERS.map(f => <button key={f.id} onClick={() => pickFilter(f.id)} style={{ background: filter === f.id ? C.teal : C.card2, color: filter === f.id ? "#00201C" : C.t3, border: "none", borderRadius: 16, padding: "6px 11px", fontWeight: 700, fontSize: 12 }}>{f.label}</button>)}
+        </div>}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: 10 }}>
+          <button disabled={busy} onClick={() => crop ? addPage() : (setWaiting(true), cam.current?.click())} style={{ ...btn(), padding: 17 }}>+ Page</button>
+          {more
+            ? <button disabled={busy} onClick={() => { setPages(ps => [...ps, finish()]); setCrop(null); }} style={{ ...btn(C.teal, "#00201C"), padding: 17, fontSize: 16 }}>Next ›</button>
+            : <button disabled={busy || (!crop && !pages.length)} onClick={save} style={{ ...btn(C.teal, "#00201C"), padding: 17, fontSize: 17 }}>✓ Save{pages.length + (crop ? 1 : 0) > 1 ? ` ${pages.length + (crop ? 1 : 0)} pages` : ""}</button>}
         </div>
-        <div style={{ display: "flex", gap: 6, padding: "14px 16px 4px", overflowX: "auto" }}>
-          {FILTERS.map(f => <button key={f.id} onClick={() => pickFilter(f.id)} style={{ flexShrink: 0, background: filter === f.id ? C.teal : C.card2, color: filter === f.id ? "#00201C" : C.t2, border: "none", borderRadius: 20, padding: "9px 15px", fontWeight: 700, fontSize: 13 }}>{f.label}</button>)}
-        </div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, padding: "12px 16px 0" }}>
-          <button style={btn()} onClick={() => keepPage("camera")}>📷 Add page</button>
-          <button style={btn()} onClick={() => keepPage("import")}>🖼 Add from photos</button>
-        </div>
-        <div style={{ padding: "10px 16px 30px" }}><button style={{ ...btn(C.teal, "#00201C"), width: "100%", padding: 16, fontSize: 16 }} onClick={() => keepPage()}>Done ›</button></div>
-      </>)}
-
-      {step === "save" && (<>
-        {header(appendTo ? "Add pages" : "Save document")}
-        {strip}
-        <div style={{ padding: "6px 16px" }}>
-          {!appendTo && <>
-            <div style={{ fontSize: 11, color: C.t3, fontWeight: 700, letterSpacing: ".08em", textTransform: "uppercase", margin: "8px 2px 6px" }}>Name</div>
-            <input value={title} onChange={e => setTitle(e.target.value)} style={{ width: "100%", boxSizing: "border-box", background: C.card2, border: `1px solid ${C.border}`, borderRadius: 14, padding: "14px 16px", color: C.t1, fontSize: 16, outline: "none" }} />
-            <div style={{ fontSize: 11, color: C.t3, fontWeight: 700, letterSpacing: ".08em", textTransform: "uppercase", margin: "18px 2px 8px" }}>Folder</div>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
-              {folders.map(f => <button key={f.id} onClick={() => setFolder(f.id)} style={{ background: folder === f.id ? f.color : C.card2, color: folder === f.id ? "#000" : C.t2, border: "none", borderRadius: 20, padding: "9px 14px", fontWeight: 700, fontSize: 13 }}>{f.name}</button>)}
-            </div>
-          </>}
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 22 }}>
-            <button style={btn()} onClick={() => cam.current?.click()}>📷 Add page</button>
-            <button style={btn()} onClick={() => imp.current?.click()}>🖼 From photos</button>
-          </div>
-          <button disabled={busy || !pages.length} onClick={save} style={{ ...btn(C.teal, "#00201C"), width: "100%", padding: 16, fontSize: 16, marginTop: 10 }}>{busy ? "Saving…" : `Save ${pages.length} page${pages.length > 1 ? "s" : ""}`}</button>
-        </div>
-      </>)}
+      </div>
     </div>
   );
 }
@@ -331,7 +269,7 @@ function FolderManager({ folders, docs, keyRef, onClose }) {
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 60, display: "flex", alignItems: "flex-end" }} onClick={onClose}>
       <div onClick={e => e.stopPropagation()} style={{ background: C.card, width: "100%", borderRadius: "22px 22px 0 0", padding: "18px 16px 30px", maxHeight: "80vh", overflowY: "auto" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-          <div style={{ color: C.t1, fontWeight: 800, fontSize: 18 }}>Folders</div>
+          <div style={{ color: C.t1, fontWeight: 800, fontSize: 18 }}>Settings</div>
           <button onClick={onClose} style={{ ...btn(), padding: "8px 13px", fontSize: 13 }}>Done</button>
         </div>
         {list.map(f => (
@@ -343,7 +281,23 @@ function FolderManager({ folders, docs, keyRef, onClose }) {
           </div>
         ))}
         <button onClick={add} style={{ ...btn(C.card2, C.teal), width: "100%", marginTop: 12 }}>+ New folder</button>
+        <BackupCode keyRef={keyRef} />
       </div>
+    </div>
+  );
+}
+
+function BackupCode({ keyRef }) {
+  const [code, setCode] = useState("");
+  const show = async () => setCode((await exportKey(keyRef.current)).match(/.{1,4}/g).join(" "));
+  return (
+    <div style={{ marginTop: 22, paddingTop: 16, borderTop: `0.5px solid ${C.border}` }}>
+      <div style={{ color: C.t1, fontWeight: 700, marginBottom: 4 }}>Backup code</div>
+      <div style={{ color: C.t3, fontSize: 12.5, lineHeight: 1.5, marginBottom: 10 }}>Your documents are encrypted with a key kept on this phone. Save this code somewhere safe (e.g. your password manager). You need it to open your documents on a new phone.</div>
+      {code ? <>
+        <div style={{ fontFamily: "ui-monospace,Menlo,monospace", fontSize: 14, color: C.gold, background: C.card2, borderRadius: 12, padding: 12, wordBreak: "break-all", lineHeight: 1.6 }}>{code}</div>
+        <button onClick={() => navigator.clipboard?.writeText(code.replace(/ /g, ""))} style={{ ...btn(), width: "100%", marginTop: 8 }}>Copy code</button>
+      </> : <button onClick={show} style={{ ...btn(), width: "100%" }}>Show backup code</button>}
     </div>
   );
 }
@@ -360,23 +314,22 @@ export default function ScanApp() {
   const [capture, setCapture] = useState(null);   // {files, appendTo}
   const [viewing, setViewing] = useState(null);   // {id, preloaded}
   const [manage, setManage] = useState(false);
+  const [toast, setToast] = useState(null);
   const cam = useRef(null), imp = useRef(null);
 
   useEffect(() => {
     (async () => {
-      let m = null;
-      try { m = await getMeta(); }
-      catch {
-        // Offline and never opened on this phone: don't create a new vault (it would replace the real one)
-        if (!localStorage.getItem(KEY_LS)) { setPhase("offline"); return; }
-      }
-      setMeta(m);
       const saved = localStorage.getItem(KEY_LS);
-      if (m && saved) {
-        try { const k = await importKey(saved); if ((await decryptJSON(k, m.check)) === "BPI-SCAN-OK") { keyRef.current = k; setPhase("app"); return; } }
-        catch { localStorage.removeItem(KEY_LS); }
+      if (saved) { // usual case: this phone already has its key, open straight away (works offline too)
+        try { keyRef.current = await importKey(saved); setPhase("app"); return; } catch { localStorage.removeItem(KEY_LS); }
       }
-      setPhase("lock");
+      let m = null;
+      try { m = await getMeta(); } catch { setPhase("offline"); return; } // first open needs a connection
+      if (!m) { // first time ever: create the key silently
+        try { const k = await createDeviceVault(); localStorage.setItem(KEY_LS, await exportKey(k)); keyRef.current = k; setPhase("app"); return; }
+        catch { m = await getMeta(); }
+      }
+      setMeta(m); setPhase("lock");
     })();
   }, []);
 
@@ -396,7 +349,7 @@ export default function ScanApp() {
       <button onClick={() => location.reload()} style={{ ...btn(C.teal, "#00201C"), marginTop: 20 }}>Try again</button>
     </div>
   );
-  if (phase === "lock") return <Lock meta={meta} onUnlocked={async k => { keyRef.current = k; try { setMeta(await getMeta()); } catch { /* keep */ } setPhase("app"); }} />;
+  if (phase === "lock") return <Restore meta={meta} onKey={k => { keyRef.current = k; setPhase("app"); }} />;
 
   const q = search.trim().toLowerCase();
   const shown = docs.filter(d => (sel === "all" || d.folder === sel) && (!q || (d.title || "").toLowerCase().includes(q)));
@@ -412,7 +365,7 @@ export default function ScanApp() {
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <Logo size={30} />
           <div style={{ flex: 1, fontSize: 21, fontWeight: 800, color: C.t1, letterSpacing: "-0.03em" }}>BPI <span style={{ color: C.teal }}>Scan</span></div>
-          <button onClick={() => { localStorage.removeItem(KEY_LS); keyRef.current = null; setPhase("lock"); }} title="Lock" style={{ ...btn(), padding: "8px 11px", fontSize: 14 }}>🔒</button>
+          <button onClick={() => setManage(true)} title="Settings" style={{ ...btn(), padding: "8px 11px", fontSize: 15 }}>⚙</button>
         </div>
         <input placeholder="Search documents" value={search} onChange={e => setSearch(e.target.value)} style={{ width: "100%", boxSizing: "border-box", marginTop: 12, background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: "11px 14px", color: C.t1, fontSize: 15, outline: "none" }} />
         <div style={{ display: "flex", gap: 6, overflowX: "auto", marginTop: 10, paddingBottom: 2 }}>
@@ -420,7 +373,7 @@ export default function ScanApp() {
             const on = sel === f.id, n = f.id === "all" ? docs.length : docs.filter(d => d.folder === f.id).length;
             return <button key={f.id} onClick={() => setSel(f.id)} style={{ flexShrink: 0, background: on ? f.color : C.card, color: on ? "#000" : C.t2, border: on ? "none" : `0.5px solid ${C.border}`, borderRadius: 20, padding: "8px 13px", fontWeight: 700, fontSize: 13 }}>{f.name} <span style={{ opacity: 0.6, fontWeight: 600 }}>{n}</span></button>;
           })}
-          <button onClick={() => setManage(true)} style={{ flexShrink: 0, background: "transparent", color: C.teal, border: `0.5px dashed ${C.teal}`, borderRadius: 20, padding: "8px 13px", fontWeight: 700, fontSize: 13 }}>⚙ Folders</button>
+          <button onClick={() => setManage(true)} style={{ flexShrink: 0, background: "transparent", color: C.teal, border: `0.5px dashed ${C.teal}`, borderRadius: 20, padding: "8px 13px", fontWeight: 700, fontSize: 13 }}>+ Folder</button>
         </div>
       </div>
 
@@ -459,9 +412,23 @@ export default function ScanApp() {
       </div>
 
       {viewDoc && !capture && <Viewer docInfo={viewDoc} folders={folders} keyRef={keyRef} preloaded={viewing.preloaded} onBack={() => setViewing(null)} onAddPages={d => setCapture({ files: [], appendTo: d, ask: true })} />}
-      {capture && !capture.ask && <Capture keyRef={keyRef} folders={folders} defaultFolder={sel !== "all" ? sel : undefined} appendTo={capture.appendTo}
+      {capture && !capture.ask && <Capture keyRef={keyRef} folder={sel !== "all" ? sel : (folders[0]?.id || "personal")} appendTo={capture.appendTo}
         initialFiles={capture.files} onCancel={() => setCapture(null)}
-        onSaved={(saved, urls) => { setCapture(null); setViewing({ id: saved.id, preloaded: capture.appendTo ? undefined : urls }); }} />}
+        onSaved={(saved, urls) => {
+          const wasAppend = !!capture.appendTo; setCapture(null);
+          if (wasAppend) { setViewing({ id: saved.id }); return; }
+          setToast({ title: saved.title, urls, id: saved.id }); setTimeout(() => setToast(t => t && t.id === saved.id ? null : t), 7000);
+        }} />}
+      {toast && !capture && !viewDoc && (
+        <div style={{ position: "fixed", left: 16, right: 16, bottom: 104, zIndex: 30, background: C.card2, border: `0.5px solid ${C.border}`, borderRadius: 16, padding: "12px 14px", display: "flex", alignItems: "center", gap: 10, boxShadow: "0 10px 40px rgba(0,0,0,.5)" }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ color: C.teal, fontWeight: 800, fontSize: 13 }}>✓ Saved as PDF</div>
+            <div style={{ color: C.t3, fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{toast.title}</div>
+          </div>
+          <button onClick={() => sharePdf(toast.title, toast.urls)} style={{ ...btn(C.teal, "#00201C"), padding: "9px 13px", fontSize: 13 }}>Share</button>
+          <button onClick={() => { setViewing({ id: toast.id, preloaded: toast.urls }); setToast(null); }} style={{ ...btn(), padding: "9px 13px", fontSize: 13 }}>Open</button>
+        </div>
+      )}
       {capture?.ask && <AskSource onPick={files => setCapture(c => ({ ...c, files, ask: false }))} onCancel={() => setCapture(null)} />}
       {manage && <FolderManager folders={folders} docs={docs} keyRef={keyRef} onClose={() => setManage(false)} />}
     </div>

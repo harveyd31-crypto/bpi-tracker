@@ -36,6 +36,20 @@ export async function createVault(pass) {
   await saveFolders(key, DEFAULT_FOLDERS);
   return key;
 }
+// No-passcode vault: a random key kept on this phone (shown as a backup code in settings)
+export async function createDeviceVault() {
+  if ((await getDoc(ref("scan-meta"))).exists()) throw new Error("vault exists");
+  const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]);
+  await setDoc(ref("scan-meta"), { type: "device", check: await encryptJSON(key, CHECK), createdAt: Date.now() });
+  await saveFolders(key, DEFAULT_FOLDERS);
+  return key;
+}
+export async function checkKey(key, meta) {
+  try { return (await decryptJSON(key, meta.check)) === CHECK; } catch { return false; }
+}
+export async function resetVault() {
+  await deleteDoc(ref("scan-meta"));
+}
 export async function unlock(pass, meta) {
   const key = await deriveKey(pass, meta.salt);
   try { if ((await decryptJSON(key, meta.check)) === CHECK) return key; } catch { /* wrong passcode */ }
