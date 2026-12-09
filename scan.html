@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="BPI Scan" />
+    <meta name="theme-color" content="#0A0C0E" />
+    <link rel="manifest" href="/scan.webmanifest" />
+    <link rel="apple-touch-icon" href="/scan-apple-touch.png" />
+    <link rel="icon" type="image/png" href="/scan-icon-192.png" />
+    <title>BPI Scan</title>
+    <style>
+      html,body{margin:0;background:#0A0C0E;color:#F4F6F8;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
+      button{font-family:inherit;cursor:pointer} button:active{transform:scale(.97)} input{font-family:inherit}
+      *{-webkit-tap-highlight-color:transparent} ::-webkit-scrollbar{display:none}
+      body{padding-top:env(safe-area-inset-top)}
+    </style>
+    <script>
+      if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js"));
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/scan/main.jsx"></script>
+  </body>
+</html>

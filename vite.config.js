@@ -12,6 +12,7 @@ export default defineConfig({
   define: { __APP_VERSION__: JSON.stringify(APP_VERSION) },
   build: {
     outDir: 'dist',
+    rollupOptions: { input: { main: 'index.html', scan: 'scan.html' } },
     sourcemap: false,
   }
 })

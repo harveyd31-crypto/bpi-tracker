@@ -1,5 +1,5 @@
-const CACHE = "bpi-tracker-v3";
-const ASSETS = ["/", "/index.html", "/logo.png", "/manifest.json"];
+const CACHE = "bpi-tracker-v4";
+const ASSETS = ["/", "/index.html", "/scan.html", "/logo.png", "/manifest.json", "/scan.webmanifest", "/scan-mark.png"];
 
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)));
@@ -20,7 +20,7 @@ self.addEventListener("fetch", e => {
   // Network first, fall back to cache for navigation requests
   if (e.request.mode === "navigate") {
     e.respondWith(
-      fetch(e.request).catch(() => caches.match("/index.html"))
+      fetch(e.request).catch(() => caches.match(url.pathname.startsWith("/scan") ? "/scan.html" : "/index.html"))
     );
     return;
   }

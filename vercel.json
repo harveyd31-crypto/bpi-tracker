@@ -1,0 +1,6 @@
+{
+  "rewrites": [
+    { "source": "/scan", "destination": "/scan.html" },
+    { "source": "/scan/:path*", "destination": "/scan.html" }
+  ]
+}
