@@ -16,6 +16,37 @@ const btn = (bg = C.card2, col = C.t1) => ({ background: bg, color: col, border:
 const fmtDate = t => new Date(t).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 const defaultTitle = () => "Scan " + new Date().toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", "");
 const KEY_LS = "bpiscan-key";
+const API_KEY = import.meta.env.VITE_ANTHROPIC_API_KEY;
+
+// ─── Smart title: Claude reads the first page and names the document ─────────
+function pageForAI(canvas, max = 1100) {
+  const s = Math.min(1, max / Math.max(canvas.width, canvas.height));
+  const c = document.createElement("canvas"); c.width = Math.round(canvas.width * s); c.height = Math.round(canvas.height * s);
+  c.getContext("2d").drawImage(canvas, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.7).split(",")[1];
+}
+async function urlToB64(url) {
+  const img = await loadImage(url); const c = document.createElement("canvas");
+  c.width = img.naturalWidth; c.height = img.naturalHeight; c.getContext("2d").drawImage(img, 0, 0);
+  return pageForAI(c);
+}
+async function suggestTitle(b64) {
+  if (!API_KEY || !navigator.onLine) return null;
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-api-key": API_KEY, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
+    body: JSON.stringify({
+      model: "claude-haiku-5-5", max_tokens: 60,
+      messages: [{ role: "user", content: [
+        { type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } },
+        { type: "text", text: "Give this scanned document a short file title (3 to 7 words) in the document's own language. Say what it is, who issued it or who it concerns, and the key date or number if visible, e.g. \"Facture TotalEnergies 03-12-2026\", \"Passeport David Harvey\", \"Assurance auto AXA 2027\", \"Bon de livraison Cadetaf N°12\". Reply with the title only, no quotes." },
+      ] }],
+    }),
+  });
+  const d = await r.json();
+  const t = (d.content || []).map(c => c.text || "").join("").replace(/["\n]/g, " ").replace(/\s+/g, " ").trim();
+  return t && t.length <= 80 ? t : null;
+}
 
 function Logo({ size = 30 }) {
   return <img src="/scan-mark.png" alt="" style={{ height: size, width: "auto", display: "block" }} />;
@@ -128,7 +159,7 @@ function Capture({ initialFiles, folder, appendTo, onCancel, onSaved, keyRef }) 
       const info = appendTo ? { ...appendTo }
         : { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: defaultTitle(), folder, createdAt: Date.now(), thumb: thumbDataUrl(all[0].canvas), pages: [] };
       const saved = await saveDoc(keyRef.current, info, blobs);
-      onSaved(saved, all.map(p => p.url));
+      onSaved(saved, all.map(p => p.url), appendTo ? null : pageForAI(all[0].canvas));
     } catch (e) { alert("Could not save: " + e.message); setBusy(false); }
   }
   const pickFilter = f => { setFilter(f); localStorage.setItem("bpiscan-filter", f); };
@@ -207,6 +238,14 @@ function Viewer({ docInfo, folders, keyRef, onBack, onAddPages, preloaded }) {
   }, [d.pages.length]); // eslint-disable-line react-hooks/exhaustive-deps
   const folder = folders.find(f => f.id === d.folder);
   const rename = () => { const t = prompt("Rename document", d.title); if (t && t.trim()) updateDoc(keyRef.current, { ...d, title: t.trim() }); };
+  const [naming, setNaming] = useState(false);
+  async function smartName() {
+    if (!urls[0]) return;
+    setNaming(true);
+    try { const t = await suggestTitle(await urlToB64(urls[0])); if (t) updateDoc(keyRef.current, { ...d, title: t }); else alert("Couldn't read a title (no connection?)"); }
+    catch (e) { alert(e.message); }
+    setNaming(false);
+  }
   const move = id => updateDoc(keyRef.current, { ...d, folder: id });
   async function share() { setBusy(true); try { await sharePdf(d.title, urls); } catch (e) { alert(e.message); } setBusy(false); }
   async function removePage(i) {
@@ -224,6 +263,7 @@ function Viewer({ docInfo, folders, keyRef, onBack, onAddPages, preloaded }) {
           <div style={{ color: C.t1, fontWeight: 700, fontSize: 16, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{d.title} <span style={{ color: C.t4, fontSize: 13 }}>✎</span></div>
           <div style={{ color: C.t3, fontSize: 12 }}>{fmtDate(d.createdAt)} · {d.pages.length} page{d.pages.length > 1 ? "s" : ""}{folder ? ` · ${folder.name}` : ""}</div>
         </div>
+        <button onClick={smartName} disabled={naming || !urls[0]} title="Name from content" style={{ ...btn(), padding: "8px 11px", fontSize: 13, color: C.gold }}>{naming ? "…" : "✨"}</button>
       </div>
       <div style={{ display: "flex", gap: 6, overflowX: "auto", padding: "12px 16px 4px" }}>
         {folders.map(f => <button key={f.id} onClick={() => move(f.id)} style={{ flexShrink: 0, background: d.folder === f.id ? f.color : C.card2, color: d.folder === f.id ? "#000" : C.t3, border: "none", borderRadius: 20, padding: "7px 12px", fontWeight: 700, fontSize: 12 }}>{f.name}</button>)}
@@ -315,6 +355,16 @@ export default function ScanApp() {
   const [viewing, setViewing] = useState(null);   // {id, preloaded}
   const [manage, setManage] = useState(false);
   const [toast, setToast] = useState(null);
+  const docsRef = useRef([]); docsRef.current = docs;
+  async function autoName(saved, b64) {
+    try {
+      const t = await suggestTitle(b64); if (!t) return;
+      const cur = docsRef.current.find(d => d.id === saved.id) || saved;
+      if (cur.title !== saved.title) return; // renamed by hand meanwhile
+      await updateDoc(keyRef.current, { ...cur, title: t });
+      setToast(x => x && x.id === saved.id ? { ...x, title: t } : x);
+    } catch (e) { console.warn("auto-name:", e.message); }
+  }
   const cam = useRef(null), imp = useRef(null);
 
   useEffect(() => {
@@ -414,7 +464,8 @@ export default function ScanApp() {
       {viewDoc && !capture && <Viewer docInfo={viewDoc} folders={folders} keyRef={keyRef} preloaded={viewing.preloaded} onBack={() => setViewing(null)} onAddPages={d => setCapture({ files: [], appendTo: d, ask: true })} />}
       {capture && !capture.ask && <Capture keyRef={keyRef} folder={sel !== "all" ? sel : (folders[0]?.id || "personal")} appendTo={capture.appendTo}
         initialFiles={capture.files} onCancel={() => setCapture(null)}
-        onSaved={(saved, urls) => {
+        onSaved={(saved, urls, b64) => {
+          if (b64) autoName(saved, b64);
           const wasAppend = !!capture.appendTo; setCapture(null);
           if (wasAppend) { setViewing({ id: saved.id }); return; }
           setToast({ title: saved.title, urls, id: saved.id }); setTimeout(() => setToast(t => t && t.id === saved.id ? null : t), 7000);
