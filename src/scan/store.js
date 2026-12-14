@@ -21,6 +21,9 @@ try { db = initializeFirestore(app, { localCache: persistentLocalCache({ tabMana
 catch { db = initializeFirestore(app, {}); }
 
 const ref = id => doc(db, "bpi", id);
+let ring = [];                                   // extra keys (older keys from this phone)
+export function setKeyRing(keys) { ring = keys.filter(Boolean); }
+const all = key => [key, ...ring.filter(k => k !== key)];
 const CHUNK = 800000; // characters per Firestore document (limit is ~1 MB)
 const CHECK = "BPI-SCAN-OK";
 
@@ -72,7 +75,7 @@ export const DEFAULT_FOLDERS = [
 export function watchFolders(key, cb) {
   return onSnapshot(ref("scan-folders"), async s => {
     if (!s.exists()) return cb(DEFAULT_FOLDERS);
-    try { cb(await decryptJSON(key, s.data().enc)); } catch { cb(DEFAULT_FOLDERS); }
+    try { cb(await decryptJSON(all(key), s.data().enc)); } catch { cb(DEFAULT_FOLDERS); }
   }, () => {});
 }
 export function saveFolders(key, folders) {
@@ -82,12 +85,12 @@ export function saveFolders(key, folders) {
 export function watchDocs(key, cb) {
   const q = query(collection(db, "bpi"), orderBy("_scanTs", "desc"));
   return onSnapshot(q, { includeMetadataChanges: true }, async snap => {
-    const out = [];
+    const out = []; let locked = 0;
     for (const d of snap.docs) {
-      try { out.push({ ...(await decryptJSON(key, d.data().enc)), id: d.id.replace("scandoc-", ""), _pending: d.metadata.hasPendingWrites }); }
-      catch { /* not ours / corrupt */ }
+      try { out.push({ ...(await decryptJSON(all(key), d.data().enc)), id: d.id.replace("scandoc-", ""), _pending: d.metadata.hasPendingWrites }); }
+      catch { locked++; } // saved with a key this phone doesn't have
     }
-    cb(out);
+    cb(out, locked);
   }, e => console.error("scan list:", e.message));
 }
 
@@ -126,7 +129,7 @@ export async function loadPage(key, page) {
     if (!s.exists()) throw new Error("page not found (still uploading from another phone?)");
     ct += s.data().data;
   }
-  const url = URL.createObjectURL(new Blob([await decryptBytes(key, ct)], { type: "image/jpeg" }));
+  const url = URL.createObjectURL(new Blob([await decryptBytes(all(key), ct)], { type: "image/jpeg" }));
   pageCache.set(page.pid, url);
   return url;
 }

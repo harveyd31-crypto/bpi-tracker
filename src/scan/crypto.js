@@ -22,9 +22,15 @@ export async function encryptBytes(key, bytes) {
   const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12);
   return b64.from(out);
 }
+// key may be one key or a list (key ring): documents saved with an older key stay readable
 export async function decryptBytes(key, str) {
-  const all = b64.to(str);
-  return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: all.slice(0, 12) }, key, all.slice(12)));
+  const all = b64.to(str), keys = Array.isArray(key) ? key : [key];
+  let err;
+  for (const k of keys) {
+    try { return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: all.slice(0, 12) }, k, all.slice(12))); }
+    catch (e) { err = e; }
+  }
+  throw err || new Error("decrypt failed");
 }
 export const encryptJSON = async (key, obj) => encryptBytes(key, enc.encode(JSON.stringify(obj)));
 export const decryptJSON = async (key, str) => JSON.parse(dec.decode(await decryptBytes(key, str)));

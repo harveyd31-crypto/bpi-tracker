@@ -4,7 +4,7 @@ import { loadImage, detectQuad, warp, FULL } from "../docscan.js";
 import { FILTERS, applyFilter, rotate90, canvasToBudgetBlob, thumbDataUrl } from "./imageTools.js";
 import CameraView from "./CameraView.jsx";
 const PDF_BUDGET = 2 * 1024 * 1024 * 0.97; // max ~2 MB per document
-import { getMeta, unlock, createDeviceVault, checkKey, resetVault, hasAnyDocs, watchFolders, saveFolders, watchDocs, saveDoc, updateDoc, deleteDocument, deletePages, loadPage } from "./store.js";
+import { getMeta, unlock, createDeviceVault, checkKey, resetVault, hasAnyDocs, setKeyRing, watchFolders, saveFolders, watchDocs, saveDoc, updateDoc, deleteDocument, deletePages, loadPage } from "./store.js";
 import { importKey, exportKey } from "./crypto.js";
 
 // ─── Look ─────────────────────────────────────────────────────────────────────
@@ -18,6 +18,7 @@ const btn = (bg = C.card2, col = C.t1) => ({ background: bg, color: col, border:
 const fmtDate = t => new Date(t).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
 const defaultTitle = () => "Scan " + new Date().toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", "");
 const KEY_LS = "bpiscan-key";
+const OLDKEYS_LS = "bpiscan-oldkeys"; // older keys kept so their documents stay readable
 const API_KEY = import.meta.env.VITE_ANTHROPIC_API_KEY;
 
 // ─── Smart title: Claude reads the first page and names the document ─────────
@@ -55,14 +56,18 @@ function Logo({ size = 30 }) {
 }
 
 // ─── Restore screen (only when this phone has no key for an existing vault) ────
-function Restore({ meta, onKey }) {
+function Restore({ meta, onKey, onSkip }) {
   const legacy = !!meta.salt; // older passcode-based vault
   const [code, setCode] = useState(""), [busy, setBusy] = useState(false), [err, setErr] = useState("");
   async function go() {
     setBusy(true); setErr("");
     try {
       const key = legacy ? await unlock(code, meta) : await importKey(code.replace(/\s+/g, ""));
-      if (key && await checkKey(key, meta)) { localStorage.setItem(KEY_LS, await exportKey(key)); onKey(key); return; }
+      if (key && await checkKey(key, meta)) {
+        const prev = localStorage.getItem(KEY_LS);
+        if (prev) { const olds = JSON.parse(localStorage.getItem(OLDKEYS_LS) || "[]"); if (!olds.includes(prev)) localStorage.setItem(OLDKEYS_LS, JSON.stringify([...olds, prev])); }
+        localStorage.setItem(KEY_LS, await exportKey(key)); onKey(key); return;
+      }
       setErr(legacy ? "Wrong passcode." : "This code doesn't match.");
     } catch { setErr("This code doesn't match."); }
     setBusy(false);
@@ -79,7 +84,9 @@ function Restore({ meta, onKey }) {
       <input type={legacy ? "password" : "text"} autoFocus value={code} onChange={e => setCode(e.target.value)} placeholder={legacy ? "Passcode" : "Backup code"} style={{ width: "100%", boxSizing: "border-box", background: C.card2, border: `1px solid ${C.border}`, borderRadius: 14, padding: "15px 16px", color: C.t1, fontSize: 16, outline: "none", marginBottom: 12 }} />
       <button onClick={go} disabled={busy} style={{ ...btn(C.teal, "#00201C"), padding: 16 }}>{busy ? "…" : "Open"}</button>
       {err && <div style={{ color: C.red, fontSize: 13, textAlign: "center", marginTop: 12 }}>{err}</div>}
-      <button onClick={fresh} style={{ ...btn(), marginTop: 14, color: C.t2 }}>Start fresh</button>
+      {onSkip
+        ? <button onClick={onSkip} style={{ ...btn(), marginTop: 14, color: C.t2 }}>Later</button>
+        : <button onClick={fresh} style={{ ...btn(), marginTop: 14, color: C.t2 }}>Start fresh</button>}
     </div>
   );
 }
@@ -389,6 +396,7 @@ export default function ScanApp() {
   const [viewing, setViewing] = useState(null);   // {id, preloaded}
   const [manage, setManage] = useState(false);
   const [toast, setToast] = useState(null);
+  const [locked, setLocked] = useState(0);
   const [camera, setCamera] = useState(null);    // {appendTo?} while the live camera is open
   const [camErr, setCamErr] = useState(false);
   const [scanMode, setScanModeS] = useState(() => localStorage.getItem("bpiscan-mode") || "simple");
@@ -411,9 +419,17 @@ export default function ScanApp() {
 
   useEffect(() => {
     (async () => {
+      const olds = await Promise.all(JSON.parse(localStorage.getItem(OLDKEYS_LS) || "[]").map(k => importKey(k).catch(() => null)));
+      setKeyRing(olds);
       const saved = localStorage.getItem(KEY_LS);
-      if (saved) { // usual case: this phone already has its key, open straight away (works offline too)
-        try { keyRef.current = await importKey(saved); setPhase("app"); return; } catch { localStorage.removeItem(KEY_LS); }
+      if (saved) {
+        let k = null; try { k = await importKey(saved); } catch { localStorage.removeItem(KEY_LS); }
+        if (k) {
+          // check it's the vault's key (online); offline, open straight away
+          let m = null; try { m = await Promise.race([getMeta(), new Promise((_, rej) => setTimeout(() => rej(new Error("slow")), 4000))]); } catch { /* offline */ }
+          if (!m || await checkKey(k, m)) { keyRef.current = k; setPhase("app"); return; }
+          keyRef.current = k; setMeta(m); setPhase("lock"); return; // this copy has an old key
+        }
       }
       let m = null;
       try { m = await getMeta(); } catch { setPhase("offline"); return; } // first open needs a connection
@@ -435,7 +451,7 @@ export default function ScanApp() {
   useEffect(() => {
     if (phase !== "app") return;
     const u1 = watchFolders(keyRef.current, setFolders);
-    const u2 = watchDocs(keyRef.current, setDocs);
+    const u2 = watchDocs(keyRef.current, (d, n) => { setDocs(d); setLocked(n || 0); });
     return () => { u1(); u2(); };
   }, [phase]);
 
@@ -448,7 +464,9 @@ export default function ScanApp() {
       <button onClick={() => location.reload()} style={{ ...btn(C.teal, "#00201C"), marginTop: 20 }}>Try again</button>
     </div>
   );
-  if (phase === "lock") return <Restore meta={meta} onKey={k => { keyRef.current = k; setPhase("app"); }} />;
+  if (phase === "lock") return <Restore meta={meta}
+    onKey={async k => { const olds = await Promise.all(JSON.parse(localStorage.getItem(OLDKEYS_LS) || "[]").map(x => importKey(x).catch(() => null))); setKeyRing(olds); keyRef.current = k; setPhase("app"); }}
+    onSkip={keyRef.current ? () => setPhase("app") : null} />;
 
   const q = search.trim().toLowerCase();
   const shown = docs.filter(d => (sel === "all" || d.folder === sel) && (!q || (d.title || "").toLowerCase().includes(q)));
@@ -476,6 +494,12 @@ export default function ScanApp() {
         </div>
       </div>
 
+      {locked > 0 && (
+        <div style={{ margin: "8px 16px 0", background: "rgba(245,185,66,0.1)", border: "0.5px solid rgba(245,185,66,0.35)", borderRadius: 14, padding: "12px 14px", display: "flex", alignItems: "center", gap: 10 }}>
+          <div style={{ flex: 1, color: C.gold, fontSize: 13, lineHeight: 1.45 }}>{locked} document{locked > 1 ? "s were" : " was"} saved with another key. Enter the backup code to see {locked > 1 ? "them" : "it"}.</div>
+          <button onClick={async () => { try { setMeta(await getMeta()); setPhase("lock"); } catch { alert("Connect to the internet first."); } }} style={{ ...btn(C.gold, "#000"), padding: "9px 12px", fontSize: 13 }}>Unlock</button>
+        </div>
+      )}
       {shown.length === 0 ? (
         <div style={{ textAlign: "center", color: C.t4, padding: "90px 30px", fontSize: 14, lineHeight: 1.6 }}>
           <div style={{ display: "flex", justifyContent: "center", opacity: 0.5, marginBottom: 14 }}><Logo size={44} /></div>
