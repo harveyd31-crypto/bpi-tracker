@@ -4,7 +4,7 @@
 //   scandoc-<id>         encrypted document info + thumb  {_scanTs, enc}
 //   scanpage-<pid>-<k>   encrypted page image, in chunks  {data}
 import { initializeApp, getApps } from "firebase/app";
-import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, getDocs, setDoc, deleteDoc, collection, query, orderBy, limit, onSnapshot } from "firebase/firestore";
+import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, getDocs, setDoc, deleteDoc, collection, query, orderBy, limit, onSnapshot, documentId, startAt, endAt } from "firebase/firestore";
 import { deriveKey, encryptBytes, decryptBytes, encryptJSON, decryptJSON, randomBytes, b64 } from "./crypto.js";
 
 const firebaseConfig = {
@@ -54,6 +54,16 @@ export async function hasAnyDocs() {
   const q = await getDocs(query(collection(db, "bpi"), orderBy("_scanTs", "desc"), limit(1)));
   return !q.empty;
 }
+// Give up on documents whose key is lost: delete them (and their page images), and make
+// this phone's key the vault key so the app stops asking for a backup code.
+export async function removeLockedDocs(key, ids) {
+  for (const id of ids) {
+    const pages = await getDocs(query(collection(db, "bpi"), orderBy(documentId()), startAt(`scanpage-${id}-`), endAt(`scanpage-${id}-\uf8ff`)));
+    for (const p of pages.docs) await deleteDoc(p.ref);
+    await deleteDoc(ref("scandoc-" + id));
+  }
+  await setDoc(ref("scan-meta"), { type: "device", check: await encryptJSON(key, CHECK), createdAt: Date.now() });
+}
 export async function resetVault() {
   await deleteDoc(ref("scan-meta"));
 }
@@ -85,10 +95,10 @@ export function saveFolders(key, folders) {
 export function watchDocs(key, cb) {
   const q = query(collection(db, "bpi"), orderBy("_scanTs", "desc"));
   return onSnapshot(q, { includeMetadataChanges: true }, async snap => {
-    const out = []; let locked = 0;
+    const out = []; const locked = [];
     for (const d of snap.docs) {
       try { out.push({ ...(await decryptJSON(all(key), d.data().enc)), id: d.id.replace("scandoc-", ""), _pending: d.metadata.hasPendingWrites }); }
-      catch { locked++; } // saved with a key this phone doesn't have
+      catch { locked.push(d.id.replace("scandoc-", "")); } // saved with a key this phone doesn't have
     }
     cb(out, locked);
   }, e => console.error("scan list:", e.message));

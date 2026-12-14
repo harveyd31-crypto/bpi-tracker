@@ -4,7 +4,7 @@ import { loadImage, detectQuad, warp, FULL } from "../docscan.js";
 import { FILTERS, applyFilter, rotate90, canvasToBudgetBlob, thumbDataUrl } from "./imageTools.js";
 import CameraView from "./CameraView.jsx";
 const PDF_BUDGET = 2 * 1024 * 1024 * 0.97; // max ~2 MB per document
-import { getMeta, unlock, createDeviceVault, checkKey, resetVault, hasAnyDocs, setKeyRing, watchFolders, saveFolders, watchDocs, saveDoc, updateDoc, deleteDocument, deletePages, loadPage } from "./store.js";
+import { getMeta, unlock, createDeviceVault, checkKey, resetVault, hasAnyDocs, setKeyRing, removeLockedDocs, watchFolders, saveFolders, watchDocs, saveDoc, updateDoc, deleteDocument, deletePages, loadPage } from "./store.js";
 import { importKey, exportKey } from "./crypto.js";
 
 // ─── Look ─────────────────────────────────────────────────────────────────────
@@ -396,7 +396,12 @@ export default function ScanApp() {
   const [viewing, setViewing] = useState(null);   // {id, preloaded}
   const [manage, setManage] = useState(false);
   const [toast, setToast] = useState(null);
-  const [locked, setLocked] = useState(0);
+  const [locked, setLocked] = useState([]);
+  async function removeLocked() {
+    if (!confirm(`Delete the ${locked.length} locked document${locked.length > 1 ? "s" : ""} for good? Without the lost backup code they can never be opened.`)) return;
+    try { await removeLockedDocs(keyRef.current, locked); setLocked([]); }
+    catch (e) { alert("Couldn't remove them (connection?): " + e.message); }
+  }
   const [camera, setCamera] = useState(null);    // {appendTo?} while the live camera is open
   const [camErr, setCamErr] = useState(false);
   const [scanMode, setScanModeS] = useState(() => localStorage.getItem("bpiscan-mode") || "simple");
@@ -451,7 +456,7 @@ export default function ScanApp() {
   useEffect(() => {
     if (phase !== "app") return;
     const u1 = watchFolders(keyRef.current, setFolders);
-    const u2 = watchDocs(keyRef.current, (d, n) => { setDocs(d); setLocked(n || 0); });
+    const u2 = watchDocs(keyRef.current, (d, ids) => { setDocs(d); setLocked(ids || []); });
     return () => { u1(); u2(); };
   }, [phase]);
 
@@ -494,10 +499,13 @@ export default function ScanApp() {
         </div>
       </div>
 
-      {locked > 0 && (
-        <div style={{ margin: "8px 16px 0", background: "rgba(245,185,66,0.1)", border: "0.5px solid rgba(245,185,66,0.35)", borderRadius: 14, padding: "12px 14px", display: "flex", alignItems: "center", gap: 10 }}>
-          <div style={{ flex: 1, color: C.gold, fontSize: 13, lineHeight: 1.45 }}>{locked} document{locked > 1 ? "s were" : " was"} saved with another key. Enter the backup code to see {locked > 1 ? "them" : "it"}.</div>
-          <button onClick={async () => { try { setMeta(await getMeta()); setPhase("lock"); } catch { alert("Connect to the internet first."); } }} style={{ ...btn(C.gold, "#000"), padding: "9px 12px", fontSize: 13 }}>Unlock</button>
+      {locked.length > 0 && (
+        <div style={{ margin: "8px 16px 0", background: "rgba(245,185,66,0.1)", border: "0.5px solid rgba(245,185,66,0.35)", borderRadius: 14, padding: "12px 14px" }}>
+          <div style={{ color: C.gold, fontSize: 13, lineHeight: 1.45 }}>{locked.length} document{locked.length > 1 ? "s were" : " was"} saved with another key.</div>
+          <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+            <button onClick={async () => { try { setMeta(await getMeta()); setPhase("lock"); } catch { alert("Connect to the internet first."); } }} style={{ ...btn(C.gold, "#000"), padding: "9px 12px", fontSize: 13, flex: 1 }}>Enter code</button>
+            <button onClick={removeLocked} style={{ ...btn("rgba(248,113,113,0.12)", C.red), padding: "9px 12px", fontSize: 13, flex: 1 }}>Remove them</button>
+          </div>
         </div>
       )}
       {shown.length === 0 ? (
