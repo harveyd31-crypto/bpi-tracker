@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef } from "react";
 import { jsPDF } from "jspdf";
 import { loadImage, detectQuad, warp, FULL } from "../docscan.js";
-import { FILTERS, applyFilter, rotate90, canvasToBlob, thumbDataUrl } from "./imageTools.js";
+import { FILTERS, applyFilter, rotate90, canvasToBudgetBlob, thumbDataUrl } from "./imageTools.js";
+import CameraView from "./CameraView.jsx";
+const PDF_BUDGET = 2 * 1024 * 1024 * 0.97; // max ~2 MB per document
 import { getMeta, unlock, createDeviceVault, checkKey, resetVault, hasAnyDocs, watchFolders, saveFolders, watchDocs, saveDoc, updateDoc, deleteDocument, deletePages, loadPage } from "./store.js";
 import { importKey, exportKey } from "./crypto.js";
 
@@ -117,7 +119,7 @@ function Capture({ initialFiles, folder, appendTo, onCancel, onSaved, keyRef }) 
   const [queue, setQueue] = useState(initialFiles);
   const [crop, setCrop] = useState(null);       // {img, src, corners, auto}
   const [pages, setPages] = useState([]);       // {canvas, url}
-  const [filter, setFilter] = useState(() => localStorage.getItem("bpiscan-filter") || "scan");
+  const [filter, setFilter] = useState(() => localStorage.getItem("bpiscan-filter2") || "doc");
   const [rot, setRot] = useState(0);
   const [busy, setBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);
@@ -128,9 +130,18 @@ function Capture({ initialFiles, folder, appendTo, onCancel, onSaved, keyRef }) 
     if (crop || !queue.length) return;
     let dead = false;
     (async () => {
-      const src = URL.createObjectURL(queue[0]);
+      const item = queue[0];
+      let src;
       try {
-        const img = await loadImage(src); const { corners } = detectQuad(img);
+        let img, corners;
+        if (item.canvas) { // from the live camera: full-resolution frame + corners found while aiming
+          img = item.canvas;
+          src = URL.createObjectURL(await new Promise(r => item.canvas.toBlob(r, "image/jpeg", 0.85)));
+          corners = item.corners || detectQuad(img).corners;
+        } else {
+          src = URL.createObjectURL(item);
+          img = await loadImage(src); corners = detectQuad(img).corners;
+        }
         if (!dead) { setCrop({ img, src, corners, auto: corners.map(c => [...c]) }); setRot(0); }
       } catch { if (!dead) alert("Could not open this image."); }
       if (!dead) setQueue(q => q.slice(1));
@@ -140,7 +151,7 @@ function Capture({ initialFiles, folder, appendTo, onCancel, onSaved, keyRef }) 
   useEffect(() => { if (!crop && !queue.length && !pages.length && !waiting) onCancel(); }, [crop, queue, pages, waiting]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function finish() { // straighten + filter the current photo, return the page
-    let c = warp(crop.img, crop.corners, 2000);
+    let c = warp(crop.img, crop.corners, 2600);
     for (let k = 0; k < rot % 4; k++) c = rotate90(c);
     c = applyFilter(c, filter);
     URL.revokeObjectURL(crop.src);
@@ -153,16 +164,35 @@ function Capture({ initialFiles, folder, appendTo, onCancel, onSaved, keyRef }) 
   }
   async function save() {
     setBusy(true); await new Promise(r => setTimeout(r, 20));
+    await saveList(crop ? [...pages, finish()] : pages);
+  }
+  async function saveList(all) {
     try {
-      const all = crop ? [...pages, finish()] : pages;
-      const blobs = await Promise.all(all.map(p => canvasToBlob(p.canvas)));
+      const blobs = [];
+      const total = all.length + (appendTo?.pages?.length || 0);
+      for (const p of all) blobs.push(await canvasToBudgetBlob(p.canvas, PDF_BUDGET / total));
       const info = appendTo ? { ...appendTo }
         : { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: defaultTitle(), folder, createdAt: Date.now(), thumb: thumbDataUrl(all[0].canvas), pages: [] };
       const saved = await saveDoc(keyRef.current, info, blobs);
-      onSaved(saved, all.map(p => p.url), appendTo ? null : pageForAI(all[0].canvas));
+      onSaved(saved, blobs.map(b => URL.createObjectURL(b)), appendTo ? null : pageForAI(all[0].canvas));
     } catch (e) { alert("Could not save: " + e.message); setBusy(false); }
   }
-  const pickFilter = f => { setFilter(f); localStorage.setItem("bpiscan-filter", f); };
+  const pickFilter = f => { setFilter(f); localStorage.setItem("bpiscan-filter2", f); };
+  // Lot: process every remaining page with its detected borders, then save
+  async function saveAll() {
+    setBusy(true); await new Promise(r => setTimeout(r, 20));
+    const extra = [];
+    for (const item of queue) {
+      try {
+        const img = item.canvas || await loadImage(URL.createObjectURL(item));
+        let c = warp(img, item.corners || detectQuad(img).corners, 2600);
+        extra.push({ canvas: applyFilter(c, filter) });
+      } catch { /* skip unreadable */ }
+    }
+    const cur = crop ? [finish()] : [];
+    setCrop(null); setQueue([]);
+    await saveList([...pages, ...cur, ...extra]);
+  }
   const more = queue.length > 0;
 
   return (
@@ -189,7 +219,10 @@ function Capture({ initialFiles, folder, appendTo, onCancel, onSaved, keyRef }) 
         <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: 10 }}>
           <button disabled={busy} onClick={() => crop ? addPage() : (setWaiting(true), cam.current?.click())} style={{ ...btn(), padding: 17 }}>+ Page</button>
           {more
-            ? <button disabled={busy} onClick={() => { setPages(ps => [...ps, finish()]); setCrop(null); }} style={{ ...btn(C.teal, "#00201C"), padding: 17, fontSize: 16 }}>Next ›</button>
+            ? <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                <button disabled={busy} onClick={() => { setPages(ps => [...ps, finish()]); setCrop(null); }} style={{ ...btn(), padding: 17 }}>Next ›</button>
+                <button disabled={busy} onClick={saveAll} style={{ ...btn(C.teal, "#00201C"), padding: 17 }}>✓ Save all {pages.length + (crop ? 1 : 0) + queue.length}</button>
+              </div>
             : <button disabled={busy || (!crop && !pages.length)} onClick={save} style={{ ...btn(C.teal, "#00201C"), padding: 17, fontSize: 17 }}>✓ Save{pages.length + (crop ? 1 : 0) > 1 ? ` ${pages.length + (crop ? 1 : 0)} pages` : ""}</button>}
         </div>
       </div>
@@ -204,10 +237,11 @@ async function makePdf(urls) {
     const img = await loadImage(u);
     const land = img.naturalWidth > img.naturalHeight * 1.1;
     const W = land ? 297 : 210, H = land ? 210 : 297;
+    const bytes = new Uint8Array(await (await fetch(u)).arrayBuffer());
     if (!doc) doc = new jsPDF({ unit: "mm", format: "a4", orientation: land ? "landscape" : "portrait" });
     else doc.addPage("a4", land ? "landscape" : "portrait");
     const m = 4, s = Math.min((W - 2 * m) / img.naturalWidth, (H - 2 * m) / img.naturalHeight);
-    doc.addImage(u, "JPEG", (W - img.naturalWidth * s) / 2, (H - img.naturalHeight * s) / 2, img.naturalWidth * s, img.naturalHeight * s);
+    doc.addImage(bytes, "JPEG", (W - img.naturalWidth * s) / 2, (H - img.naturalHeight * s) / 2, img.naturalWidth * s, img.naturalHeight * s, undefined, "NONE");
   }
   return doc;
 }
@@ -355,6 +389,14 @@ export default function ScanApp() {
   const [viewing, setViewing] = useState(null);   // {id, preloaded}
   const [manage, setManage] = useState(false);
   const [toast, setToast] = useState(null);
+  const [camera, setCamera] = useState(null);    // {appendTo?} while the live camera is open
+  const [camErr, setCamErr] = useState(false);
+  const [scanMode, setScanModeS] = useState(() => localStorage.getItem("bpiscan-mode") || "simple");
+  const setScanMode = m => { setScanModeS(m); localStorage.setItem("bpiscan-mode", m); };
+  const openCamera = (appendTo) => {
+    if (navigator.mediaDevices?.getUserMedia) setCamera({ appendTo });
+    else cam.current?.click();
+  };
   const docsRef = useRef([]); docsRef.current = docs;
   async function autoName(saved, b64) {
     try {
@@ -465,7 +507,7 @@ export default function ScanApp() {
 
       <div style={{ position: "fixed", left: 0, right: 0, bottom: 0, padding: "14px 20px 28px", background: "linear-gradient(transparent, rgba(10,12,14,0.96) 35%)", display: "flex", gap: 10, justifyContent: "center", zIndex: 6 }}>
         <button onClick={() => imp.current?.click()} style={{ ...btn(C.card2, C.t1), padding: "17px 20px", borderRadius: 18, border: `0.5px solid ${C.border}` }}>🖼 Import</button>
-        <button onClick={() => cam.current?.click()} style={{ ...btn(C.teal, "#00201C"), flex: 1, maxWidth: 260, padding: "17px 20px", borderRadius: 18, fontSize: 16, boxShadow: "0 8px 30px rgba(45,212,191,0.35)" }}>📷 Scan</button>
+        <button onClick={() => openCamera()} style={{ ...btn(C.teal, "#00201C"), flex: 1, maxWidth: 260, padding: "17px 20px", borderRadius: 18, fontSize: 16, boxShadow: "0 8px 30px rgba(45,212,191,0.35)" }}>📷 Scan</button>
       </div>
 
       {viewDoc && !capture && <Viewer docInfo={viewDoc} folders={folders} keyRef={keyRef} preloaded={viewing.preloaded} onBack={() => setViewing(null)} onAddPages={d => setCapture({ files: [], appendTo: d, ask: true })} />}
@@ -487,14 +529,28 @@ export default function ScanApp() {
           <button onClick={() => { setViewing({ id: toast.id, preloaded: toast.urls }); setToast(null); }} style={{ ...btn(), padding: "9px 13px", fontSize: 13 }}>Open</button>
         </div>
       )}
-      {capture?.ask && <AskSource onPick={files => setCapture(c => ({ ...c, files, ask: false }))} onCancel={() => setCapture(null)} />}
+      {capture?.ask && <AskSource onPick={files => setCapture(c => ({ ...c, files, ask: false }))} onCamera={() => { const a = capture.appendTo; setCapture(null); openCamera(a); }} onCancel={() => setCapture(null)} />}
+      {camera && <CameraView mode={scanMode} setMode={setScanMode}
+        onCancel={() => setCamera(null)}
+        onImport={() => { const a = camera.appendTo; setCamera(null); if (a) setCapture({ files: [], appendTo: a, ask: true }); else imp.current?.click(); }}
+        onFallback={() => { setCamera(null); setCamErr(true); }}
+        onDone={items => { const a = camera.appendTo; setCamera(null); setCapture({ files: items, appendTo: a }); }} />}
+      {camErr && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 70, display: "flex", alignItems: "flex-end" }} onClick={() => setCamErr(false)}>
+          <div onClick={e => e.stopPropagation()} style={{ background: C.card, width: "100%", borderRadius: "22px 22px 0 0", padding: "18px 16px 30px", display: "grid", gap: 8 }}>
+            <div style={{ color: C.t2, fontSize: 14, lineHeight: 1.5, marginBottom: 4 }}>The live camera isn't available here (permission refused?). Use the phone camera instead.</div>
+            <button style={{ ...btn(C.teal, "#00201C"), padding: 16 }} onClick={() => { setCamErr(false); cam.current?.click(); }}>📷 Open camera</button>
+            <button style={{ ...btn("transparent", C.t3), padding: 12 }} onClick={() => setCamErr(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
       {manage && <FolderManager folders={folders} docs={docs} keyRef={keyRef} onClose={() => setManage(false)} />}
     </div>
   );
 }
 
 // When adding pages to an existing document: camera or photos
-function AskSource({ onPick, onCancel }) {
+function AskSource({ onPick, onCamera, onCancel }) {
   const cam = useRef(null), imp = useRef(null);
   const take = e => { const f = [...e.target.files]; e.target.value = ""; if (f.length) onPick(f); };
   return (
@@ -502,7 +558,7 @@ function AskSource({ onPick, onCancel }) {
       <input ref={cam} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={take} />
       <input ref={imp} type="file" accept="image/*" multiple style={{ display: "none" }} onChange={take} />
       <div onClick={e => e.stopPropagation()} style={{ background: C.card, width: "100%", borderRadius: "22px 22px 0 0", padding: "18px 16px 30px", display: "grid", gap: 8 }}>
-        <button style={{ ...btn(C.teal, "#00201C"), padding: 16 }} onClick={() => cam.current?.click()}>📷 Scan pages</button>
+        <button style={{ ...btn(C.teal, "#00201C"), padding: 16 }} onClick={() => navigator.mediaDevices?.getUserMedia ? onCamera() : cam.current?.click()}>📷 Scan pages</button>
         <button style={{ ...btn(), padding: 16 }} onClick={() => imp.current?.click()}>🖼 From photos</button>
         <button style={{ ...btn("transparent", C.t3), padding: 12 }} onClick={onCancel}>Cancel</button>
       </div>
