@@ -342,7 +342,7 @@ function InputsTab({ p, r, upd, isAll, mine, renameMine, delMine, focusName, set
       ['other', 'Other costs', 'MAD/t', 5, 0, 2000, 'Overheads, analysis, bags…'],
     ]],
     ['PRICES', [
-      ['tail', 'Tailings value', 'USD/t', 1, 0, 300, 'EXW plant'],
+      ['tail', 'Tailings value', 'USD/t', 1, 0, 300, 'EXW Nkob · ~70 FOB − 20 haul − 7 port'],
       ['sale', 'FOB sale price', 'USD/t', 1, 0, 500, 'Concentrate, FOB ' + p.port_name],
       ['fx', 'Exchange rate', 'MAD/USD', 0.05, 5, 15, '1 USD in MAD'],
     ]],

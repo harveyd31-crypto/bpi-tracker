@@ -9,7 +9,7 @@ export const DEFAULTS = {
   log2: 220,       // MAD / t conc, Nkob → port
   port: 60,        // MAD / t conc, port fees
   other: 0,        // MAD / t conc, overheads, analysis, bagging…
-  tail: 45,        // USD / t tailings, EXW plant
+  tail: 40,        // USD / t tailings, EXW Nkob (≈70 FOB − 20 logistics − 7 port, rounded down)
   sale: 98,        // USD / t conc, FOB sale price
   fx: 9.2,         // MAD per USD
   feedMonth: 3000, // t feed per month
