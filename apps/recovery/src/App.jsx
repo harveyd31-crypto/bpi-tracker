@@ -185,11 +185,14 @@ function CostTab({ p, r, upd, isAll, mines, shared, setSel, PT, N, F, fT, pct, m
           {r.lines.map((l) => { const s = l.v / tot; return (
             <div key={l.k} style={{ width: (s * 100).toFixed(1) + '%', background: cols[l.k], color: fgs[l.k], fontSize: 11, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }}>{s > 0.11 ? N(l.v) : ''}</div>); })}
         </div>
-        {r.lines.map((l) => (
-          <Row key={l.k} dot={cols[l.k]} l={l.label} s={l.basis === 'feed' ? `${N(l.v / r.feed)}${isAll ? ' avg' : ''} × ${r.feed.toFixed(2)} t feed` : 'per t concentrate'} v={PT(l.v)} />
+        {r.lines.filter((l) => l.basis === 'feed').map((l) => (
+          <Row key={l.k} dot={cols[l.k]} l={l.label} s={`${N(l.v / r.feed)}${isAll ? ' avg' : ''} × ${r.feed.toFixed(2)} t feed`} v={PT(l.v)} />
         ))}
-        <Row l="Gross cost" v={PT(r.gross)} bold top />
-        <Row dot={K.green} l="Tailings credit" s={`${r.tailT.toFixed(2)} t × ${p.tail} USD EXW plant`} v={PT(-r.credit)} vc={K.green} />
+        <Row dot={K.green} l="Tailings sold" s={`${r.tailT.toFixed(2)} t × ${p.tail} USD EXW plant`} v={PT(-r.credit)} vc={K.green} />
+        <Row l="EXW Nkob · concentrate" s="after tailings credit" v={PT(r.lines.filter((l) => l.basis === 'feed').reduce((a, l) => a + l.v, 0) - r.credit)} bold top />
+        {r.lines.filter((l) => l.basis === 'conc').map((l) => (
+          <Row key={l.k} dot={cols[l.k]} l={l.label} s="per t concentrate" v={PT(l.v)} />
+        ))}
         <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: `1px solid ${K.line}`, paddingTop: 10, alignItems: 'baseline' }}>
           <span style={{ fontSize: 14, fontWeight: 700 }}>FOB cost</span>
           <span style={{ fontFamily: G, fontSize: 20, fontWeight: 600 }}>{PT(r.fob)}</span>
