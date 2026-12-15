@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULTS, compute, blendFull, maxOreFor } from './model.js';
+import { watchMines, putMine, dropMine } from './cloud.js';
 
 const K = {
   bg: '#0B0D10', card: '#12161B', cardBd: '#1E242C', line: '#1A1F26', bd: '#262D36', sub: '#0F1317',
@@ -53,6 +54,24 @@ export default function App() {
   const [cur, setCur] = useState(() => load('recovery-cur', 'MAD'));
   const [open, setOpen] = useState(null); // mine id or 'avg'
   const [flash, setFlash] = useState(null);
+  const [sync, setSync] = useState('connecting');
+  const minesRef = useRef(st.mines);
+  minesRef.current = st.mines;
+  useEffect(() => {
+    let migrated = load('recovery-cloud-migrated', false);
+    return watchMines((list, meta) => {
+      if (!meta.fromCache && !migrated) {
+        // first time on this device: send mines that only exist here to the cloud
+        const have = new Set(list.map((m) => m.id));
+        minesRef.current.filter((m) => !have.has(m.id)).forEach((m) => putMine(m));
+        migrated = true; save('recovery-cloud-migrated', true);
+        if (minesRef.current.some((m) => !have.has(m.id))) return;
+      }
+      if (meta.fromCache && !migrated && list.length === 0) return; // keep local list until the cloud answers
+      setSt((s) => ({ ...s, mines: list }));
+      setSync(meta.fromCache ? 'offline' : meta.pending ? 'saving' : 'synced');
+    }, () => setSync('offline'));
+  }, []);
   useEffect(() => save(LS3, st), [st]);
   useEffect(() => save('recovery-cur', cur), [cur]);
   useEffect(() => { document.body.style.overflow = open ? 'hidden' : ''; }, [open]);
@@ -61,18 +80,27 @@ export default function App() {
   const fm = useMemo(() => fmtFor(usd), [usd]);
   const { calc, mines } = st;
   const setCalc = (o) => setSt((s) => ({ ...s, calc: { ...s.calc, ...o } }));
-  const updMine = (id, o) => setSt((s) => ({ ...s, mines: s.mines.map((m) => (m.id === id ? { ...m, ...o, p: { ...m.p, ...(o.p || {}) } } : m)) }));
+  const updMine = (id, o) => {
+    const m0 = minesRef.current.find((m) => m.id === id); if (!m0) return;
+    const m1 = { ...m0, ...o, p: { ...m0.p, ...(o.p || {}) } };
+    minesRef.current = minesRef.current.map((m) => (m.id === id ? m1 : m));
+    setSt((s) => ({ ...s, mines: s.mines.map((m) => (m.id === id ? m1 : m)) }));
+    putMine(m1);
+  };
   const saveCalc = () => {
     const name = (calc.name || '').trim() || 'Mine ' + (mines.length + 1);
     const { name: _n, editId, ...p } = calc;
     const id = editId && mines.some((m) => m.id === editId) ? editId : uid();
+    const prev = mines.find((m) => m.id === id);
+    const mine = { ...(prev || {}), id, name, p, created: prev?.created || Date.now() };
     setSt((s) => ({ ...s, calc: { ...s.calc, name: '', editId: null },
-      mines: s.mines.some((m) => m.id === id) ? s.mines.map((m) => (m.id === id ? { ...m, name, p } : m)) : [{ id, name, p }, ...s.mines] }));
+      mines: s.mines.some((m) => m.id === id) ? s.mines.map((m) => (m.id === id ? mine : m)) : [mine, ...s.mines] }));
+    putMine(mine);
     setFlash(id); setTimeout(() => setFlash(null), 1800);
     setTimeout(() => document.getElementById('list')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   };
-  const delMine = (id) => { setOpen(null); setSt((s) => ({ ...s, mines: s.mines.filter((m) => m.id !== id) })); };
-  const dupMine = (m) => { const id = uid(); setSt((s) => ({ ...s, mines: [{ id, name: m.name + ' (copy)', p: { ...m.p } }, ...s.mines] })); setOpen(id); };
+  const delMine = (id) => { setOpen(null); setSt((s) => ({ ...s, mines: s.mines.filter((m) => m.id !== id) })); dropMine(id); };
+  const dupMine = (m) => { const id = uid(); const c = { id, name: m.name + ' (copy)', p: { ...m.p }, created: Date.now() }; setSt((s) => ({ ...s, mines: [c, ...s.mines] })); putMine(c); setOpen(id); };
   const toCalc = (m) => { setOpen(null); setCalc({ ...m.p, name: m.name, editId: m.id }); setTimeout(() => window.scrollTo({ top: 0, behavior: 'smooth' }), 30); };
 
   const rc = useMemo(() => compute(calc), [calc]);
@@ -116,7 +144,10 @@ export default function App() {
         <div id="list" style={{ scrollMarginTop: 12, display: 'flex', flexDirection: 'column', gap: 10, marginTop: 22 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', padding: '0 4px' }}>
             <span style={kick}>SAVED MINES · {mines.length}</span>
-            {mines.length > 0 && <span style={{ fontSize: 11, color: K.dim }}>tap to open</span>}
+            <span style={{ fontSize: 11, color: sync === 'synced' ? K.green : sync === 'offline' ? K.amber : K.dim, display: 'flex', alignItems: 'center', gap: 5 }}>
+              <span style={{ width: 6, height: 6, borderRadius: 3, background: 'currentColor' }} />
+              {sync === 'synced' ? 'Synced · all devices' : sync === 'offline' ? 'Offline · will sync' : sync === 'saving' ? 'Saving…' : 'Connecting…'}
+            </span>
           </div>
           {mines.length === 0 && <div style={{ ...card, alignItems: 'center', color: K.mute, fontSize: 13, padding: 28 }}>Fill in the numbers above and tap Save.</div>}
           {avg && (
