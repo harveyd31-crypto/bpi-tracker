@@ -1,294 +1,467 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULTS, ASSUMED, MINE_KEYS, compute, computeBlend, fobAt, maxOreFor, pickMine, pickShared } from './model.js';
+import { DEFAULTS, compute, blendFull, maxOreFor } from './model.js';
 
 const K = {
   bg: '#0B0D10', card: '#12161B', cardBd: '#1E242C', line: '#1A1F26', bd: '#262D36', sub: '#0F1317',
   fg: '#E9EDF1', mute: '#8B949E', soft: '#B9C2CC', dim: '#5E6772',
-  green: '#34D399', amber: '#F5B841', red: '#F07167', blue: '#7C93B5', steel: '#56677B', pale: '#9FB3C8',
+  green: '#34D399', amber: '#F5B841', red: '#F07167', blue: '#7C93B5', steel: '#56677B',
 };
 const G = "'Space Grotesk', Inter, sans-serif";
-const LS2 = 'recovery-v2';
-
+const LS3 = 'recovery-v3';
 const load = (k, d) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? d; } catch { return d; } };
 const save = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+const BASE = { ...DEFAULTS };
 
 function initial() {
-  const v2 = load(LS2, null);
+  const v3 = load(LS3, null);
+  if (v3 && v3.mines) return v3;
+  const v2 = load('recovery-v2', null);
   if (v2 && v2.mines) {
-    const sh = { ...pickShared(DEFAULTS), ...v2.shared };
-    // one-time update (15 Dec 2026): tailings 40 USD EXW Nkob, 10 MAD/USD
-    if (!v2.mig40) { sh.tail = 40; sh.fx = 10; }
-    return { ...v2, shared: sh, mig40: true };
+    const shared = { ...v2.shared };
+    if (!v2.mig40) { shared.tail = 40; shared.fx = 10; }
+    const mines = v2.mines.map((m) => ({ id: m.id, name: m.name || 'Mine', p: { ...BASE, ...shared, ...m.v } }));
+    return { calc: { ...BASE, ...shared, name: '' }, mines };
   }
-  // migrate v1 (single case + saved scenarios)
-  const p = { ...DEFAULTS, ...load('recovery-v1', {}) };
-  const sc = load('recovery-scenarios-v1', []);
-  const mines = sc.length ? sc.map((s) => ({ id: uid() + s.id, name: s.name, v: pickMine({ ...DEFAULTS, ...s.p }) }))
-    : [{ id: uid(), name: 'Mine 1', v: pickMine(p) }];
-  return { shared: { ...pickShared(p), tail: 40, fx: 10 }, mines, sel: mines[0].id, mig40: true };
+  return { calc: { ...BASE, name: '' }, mines: [] };
 }
+
+// every input: label, unit, step, min, max
+const F = {
+  ore:       { l: 'Rock price', u: 'MAD/t', st: 10, mn: 0, mx: 3000 },
+  log1:      { l: 'Truck to Nkob', u: 'MAD/t', st: 5, mn: 0, mx: 1000 },
+  jig:       { l: 'Jigging', u: 'MAD/t', st: 5, mn: 0, mx: 1000 },
+  rec:       { l: 'Recovery', u: '%', st: 0.01, mn: 0.2, mx: 0.95, pct: true },
+  loss:      { l: 'Dust lost', u: '%', st: 0.005, mn: 0, mx: 0.3, pct: true },
+  tail:      { l: 'Tailings value', u: 'USD/t', st: 1, mn: 0, mx: 300 },
+  log2:      { l: 'Truck to port', u: 'MAD/t', st: 5, mn: 0, mx: 2000 },
+  port:      { l: 'Port fees', u: 'MAD/t', st: 5, mn: 0, mx: 1000 },
+  sale:      { l: 'Sale price FOB', u: 'USD/t', st: 1, mn: 0, mx: 500 },
+  fx:        { l: 'Exchange rate', u: 'MAD/USD', st: 0.1, mn: 5, mx: 15 },
+  feedMonth: { l: 'Rock per month', u: 't', st: 250, mn: 0, mx: 100000 },
+};
+const GROUPS = [['THE MINE', ['ore', 'log1', 'rec', 'loss']], ['NKOB TO THE BOAT', ['jig', 'log2', 'port', 'feedMonth']], ['PRICES', ['tail', 'sale', 'fx']]];
 
 const card = { background: K.card, border: `1px solid ${K.cardBd}`, borderRadius: 16, padding: 16, display: 'flex', flexDirection: 'column', gap: 12 };
 const kick = { fontSize: 11, fontWeight: 600, letterSpacing: '0.08em', color: K.mute };
-const step = { width: 40, height: 36, borderRadius: 8, border: `1px solid ${K.bd}`, background: 'transparent', color: K.fg, fontSize: 16, cursor: 'pointer', fontFamily: 'inherit' };
-const btn2 = { flex: 1, height: 38, borderRadius: 8, border: `1px solid ${K.bd}`, background: 'transparent', color: K.fg, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, cursor: 'pointer' };
+const sqBtn = { width: 32, height: 32, flexShrink: 0, borderRadius: 8, border: `1px solid ${K.bd}`, background: K.sub, color: K.fg, fontSize: 17, lineHeight: 1, cursor: 'pointer', fontFamily: 'inherit', padding: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' };
+const btn2 = { flex: 1, height: 42, borderRadius: 10, border: `1px solid ${K.bd}`, background: 'transparent', color: K.fg, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, cursor: 'pointer' };
+const clampK = (k, v) => Math.min(F[k].mx, Math.max(F[k].mn, +(+v).toFixed(4)));
 
 export default function App() {
   const [st, setSt] = useState(initial);
   const [cur, setCur] = useState(() => load('recovery-cur', 'MAD'));
-  const [tab, setTab] = useState('cost');
-  const [focusName, setFocusName] = useState(false);
-  const mainRef = useRef(null);
-  useEffect(() => { mainRef.current && mainRef.current.scrollTo(0, 0); }, [tab, st.sel]);
-  useEffect(() => save(LS2, st), [st]);
+  const [open, setOpen] = useState(null); // mine id or 'avg'
+  const [flash, setFlash] = useState(null);
+  useEffect(() => save(LS3, st), [st]);
   useEffect(() => save('recovery-cur', cur), [cur]);
+  useEffect(() => { document.body.style.overflow = open ? 'hidden' : ''; }, [open]);
 
-  const { shared, mines } = st;
-  const sel = st.sel === 'all' || mines.some((m) => m.id === st.sel) ? st.sel : mines[0]?.id;
-  const mine = mines.find((m) => m.id === sel);
-  const isAll = sel === 'all' || !mine;
-  const blend = useMemo(() => computeBlend(shared, mines), [shared, mines]);
-  const p = isAll ? (blend ? blend.p : { ...DEFAULTS, ...shared }) : { ...shared, ...mine.v };
-  const r = useMemo(() => (isAll ? blend || compute(p) : compute(p)), [isAll, blend, shared, mine]);
-
-  const setSel = (id) => setSt((s) => ({ ...s, sel: id }));
-  // updates route to the mine or to the shared plant/market values
-  const upd = (o) => setSt((s) => {
-    const mk = Object.fromEntries(Object.entries(o).filter(([k]) => MINE_KEYS.includes(k)));
-    const sk = Object.fromEntries(Object.entries(o).filter(([k]) => !MINE_KEYS.includes(k)));
-    const target = s.sel === 'all' ? null : s.sel;
-    return { ...s, shared: { ...s.shared, ...sk },
-      mines: Object.keys(mk).length && target ? s.mines.map((m) => (m.id === target ? { ...m, v: { ...m.v, ...mk } } : m)) : s.mines };
-  });
-  const addMine = (from) => {
-    const id = uid();
-    setSt((s) => ({ ...s, mines: [...s.mines, { id, name: from ? from.name + ' (copy)' : '', v: { ...(from ? from.v : pickMine(DEFAULTS)) } }], sel: id }));
-    setFocusName(true); setTab('inputs');
+  const usd = cur === 'USD';
+  const fm = useMemo(() => fmtFor(usd), [usd]);
+  const { calc, mines } = st;
+  const setCalc = (o) => setSt((s) => ({ ...s, calc: { ...s.calc, ...o } }));
+  const updMine = (id, o) => setSt((s) => ({ ...s, mines: s.mines.map((m) => (m.id === id ? { ...m, ...o, p: { ...m.p, ...(o.p || {}) } } : m)) }));
+  const saveCalc = () => {
+    const name = (calc.name || '').trim() || 'Mine ' + (mines.length + 1);
+    const { name: _n, editId, ...p } = calc;
+    const id = editId && mines.some((m) => m.id === editId) ? editId : uid();
+    setSt((s) => ({ ...s, calc: { ...s.calc, name: '', editId: null },
+      mines: s.mines.some((m) => m.id === id) ? s.mines.map((m) => (m.id === id ? { ...m, name, p } : m)) : [{ id, name, p }, ...s.mines] }));
+    setFlash(id); setTimeout(() => setFlash(null), 1800);
+    setTimeout(() => document.getElementById('list')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60);
   };
-  const renameMine = (id, name) => setSt((s) => ({ ...s, mines: s.mines.map((m) => (m.id === id ? { ...m, name } : m)) }));
-  const delMine = (id) => setSt((s) => { const ms = s.mines.filter((m) => m.id !== id); return { ...s, mines: ms, sel: ms.length > 1 ? 'all' : ms[0]?.id || 'all' }; });
+  const delMine = (id) => { setOpen(null); setSt((s) => ({ ...s, mines: s.mines.filter((m) => m.id !== id) })); };
+  const dupMine = (m) => { const id = uid(); setSt((s) => ({ ...s, mines: [{ id, name: m.name + ' (copy)', p: { ...m.p } }, ...s.mines] })); setOpen(id); };
+  const toCalc = (m) => { setOpen(null); setCalc({ ...m.p, name: m.name, editId: m.id }); setTimeout(() => window.scrollTo({ top: 0, behavior: 'smooth' }), 30); };
 
-  const fx = p.fx, usd = cur === 'USD';
-  const sgn = (v) => (v < 0 ? '−' : '');
-  const PT = (mad, plus) => { if (mad == null || isNaN(mad)) return '—'; const v = usd ? mad / fx : mad; const a = Math.abs(v);
-    return (plus && v > 0 ? '+' : sgn(v)) + (usd ? a.toFixed(1) : Math.round(a).toLocaleString('en-US')) + (usd ? ' USD/t' : ' MAD/t'); };
-  const N = (mad) => { const v = usd ? mad / fx : mad; return usd ? v.toFixed(1) : Math.round(v).toLocaleString('en-US'); };
-  const F = (mad) => { const v = usd ? mad / fx : mad, a = Math.abs(v), u = usd ? ' USD' : ' MAD';
-    if (a >= 1e6) return sgn(v) + (a / 1e6).toFixed(2) + ' M' + u; if (a >= 1e4) return sgn(v) + (a / 1e3).toFixed(1) + 'k' + u; return sgn(v) + Math.round(a).toLocaleString('en-US') + u; };
-  const fT = (t) => Math.round(t).toLocaleString('en-US') + ' t';
-  const pct = (x) => (x < 0 ? '−' : '') + (Math.abs(x) * 100).toFixed(Math.abs(x * 100 - Math.round(x * 100)) > 0.05 ? 1 : 0) + '%';
-  const mc = (m) => (m >= 15 * fx ? K.green : m >= 0 ? K.amber : K.red);
-  const nm = (m) => m.name || 'Unnamed mine';
-  const fmt = { PT, N, F, fT, pct, mc, usd, fx, nm };
-
-  const TABS = [
-    ['cost', 'Dashboard', 'M4 19V9M10 19V5M16 19v-8M22 19H2'],
-    ['inputs', 'Inputs', 'M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M14 4v4M8 10v4M16 16v4'],
-    ['rec', 'Recovery', 'M3 17l5-5 4 3 8-9M15 6h5v5'],
-    ['mines', 'Mines', 'M2 20l7-12 4 6 3-4 6 10z'],
-  ];
-  const where = isAll ? `ALL ${mines.length} MINES · AVERAGE` : nm(mine).toUpperCase();
-  const titles = { cost: [where, 'Dashboard'], inputs: [where, 'Inputs'], rec: [where, 'Recovery'], mines: ['REGISTERED AT NKOB', 'Mines'] };
+  const rc = useMemo(() => compute(calc), [calc]);
+  const avg = useMemo(() => (mines.length > 1 ? blendFull(mines.map((m) => m.p)) : null), [mines]);
+  const editing = calc.editId && mines.find((m) => m.id === calc.editId);
 
   return (
-    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: K.bg, color: K.fg, fontFamily: 'Inter, system-ui, sans-serif', fontVariantNumeric: 'tabular-nums', maxWidth: 520, margin: '0 auto', width: '100%' }}>
-      <header style={{ padding: 'calc(env(safe-area-inset-top) + 18px) 20px 12px', display: 'flex', flexDirection: 'column', gap: 12, borderBottom: `1px solid ${K.line}` }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 12 }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
-            <div style={{ ...kick, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{titles[tab][0]}</div>
-            <h1 style={{ margin: 0, fontSize: 26, fontWeight: 700, letterSpacing: '-0.01em' }}>{titles[tab][1]}</h1>
+    <div style={{ minHeight: '100%', background: K.bg, color: K.fg, fontFamily: 'Inter, system-ui, sans-serif', fontVariantNumeric: 'tabular-nums' }}>
+      <div style={{ maxWidth: 520, margin: '0 auto', padding: '0 16px calc(env(safe-area-inset-bottom) + 110px)' }}>
+        <header style={{ padding: 'calc(env(safe-area-inset-top) + 18px) 4px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 12 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+            <div style={kick}>NKOB JIG PLANT · FOB COST</div>
+            <h1 style={{ margin: 0, fontSize: 28, fontWeight: 700, letterSpacing: '-0.01em' }}>Recovery</h1>
           </div>
-          <Seg opts={[['MAD', 'MAD'], ['USD', 'USD']]} val={cur} set={setCur} small />
+          <Seg opts={[['MAD', 'MAD'], ['USD', 'USD']]} val={cur} set={setCur} />
+        </header>
+
+        {/* ── Calculator ── */}
+        <div style={{ ...card, gap: 14 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={kick}>{editing ? 'EDITING · ' + editing.name.toUpperCase() : 'NEW ESTIMATE'}</span>
+            {editing && <button onClick={() => setCalc({ editId: null, name: '' })} style={{ border: 0, background: 'transparent', color: K.mute, fontSize: 12, cursor: 'pointer', fontFamily: 'inherit' }}>Start new ✕</button>}
+          </div>
+          <input value={calc.name || ''} onChange={(e) => setCalc({ name: e.target.value })} placeholder="Mine name, e.g. Baraha · Taouz"
+            style={{ height: 48, borderRadius: 12, border: `1px solid ${K.bd}`, background: K.sub, color: K.fg, padding: '0 14px', fontFamily: 'inherit', fontSize: 16, fontWeight: 600, outline: 'none' }} />
+          {GROUPS.map(([g, keys]) => (
+            <div key={g} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <span style={{ ...kick, fontSize: 10 }}>{g}</span>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 8 }}>
+                {keys.map((k) => <Tile key={k} k={k} val={calc[k]} set={(v) => setCalc({ [k]: v })} />)}
+              </div>
+            </div>
+          ))}
+          <button onClick={() => setCalc({ ...BASE, name: calc.name, editId: calc.editId })} style={{ alignSelf: 'flex-start', border: 0, background: 'transparent', color: K.dim, fontSize: 12, cursor: 'pointer', fontFamily: 'inherit', padding: 0 }}>Reset values</button>
         </div>
-        {tab !== 'mines' && <MinePicker mines={mines} sel={isAll ? 'all' : sel} setSel={setSel} addMine={() => addMine(null)} nm={nm} />}
-      </header>
 
-      <main ref={mainRef} style={{ flex: '1 1 auto', overflowY: 'auto', padding: '16px 20px 24px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-        {tab === 'cost' && <CostTab {...{ p, r, upd, isAll, mines, shared, setSel, ...fmt }} />}
-        {tab === 'inputs' && <InputsTab {...{ p, r, upd, isAll, mine, renameMine, delMine, focusName, setFocusName, mines, setSel, ...fmt }} />}
-        {tab === 'rec' && <RecTab {...{ p, r, upd, isAll, mines, shared, setSel, ...fmt }} />}
-        {tab === 'mines' && <MinesTab {...{ mines, shared, blend, sel: isAll ? 'all' : sel, setSel, setTab, addMine, delMine, ...fmt }} />}
-      </main>
+        {/* ── Saved list ── */}
+        <div id="list" style={{ scrollMarginTop: 12, display: 'flex', flexDirection: 'column', gap: 10, marginTop: 22 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', padding: '0 4px' }}>
+            <span style={kick}>SAVED MINES · {mines.length}</span>
+            {mines.length > 0 && <span style={{ fontSize: 11, color: K.dim }}>tap to open</span>}
+          </div>
+          {mines.length === 0 && <div style={{ ...card, alignItems: 'center', color: K.mute, fontSize: 13, padding: 28 }}>Fill in the numbers above and tap Save.</div>}
+          {avg && (
+            <ListRow onClick={() => setOpen('avg')} title={`Average · ${mines.length} mines`} sub={`${fm.pct(avg.p.rec)} recovery · ${avg.inProfit}/${mines.length} in profit · by tonnes`}
+              fob={fm.PT(avg.fob, false, avg.p.fx)} m={avg.margin} fx={avg.p.fx} fm={fm} avg />
+          )}
+          {mines.map((m) => { const c = compute(m.p); return (
+            <ListRow key={m.id} onClick={() => setOpen(m.id)} title={m.name} sub={`Rock ${m.p.ore} MAD · ${fm.pct(m.p.rec)} · sells ${m.p.sale} USD`}
+              fob={fm.PT(c.fob, false, m.p.fx)} m={c.margin} fx={m.p.fx} fm={fm} hi={flash === m.id} />); })}
+        </div>
+      </div>
 
-      <nav style={{ flexShrink: 0, background: K.bg, borderTop: `1px solid ${K.line}`, display: 'flex', justifyContent: 'space-around', padding: '8px 0 calc(env(safe-area-inset-bottom) + 10px)' }}>
-        {TABS.map((t) => (
-          <button key={t[0]} onClick={() => setTab(t[0])} style={{ width: 76, minHeight: 48, border: 0, background: 'transparent', color: tab === t[0] ? K.fg : K.dim, fontFamily: 'inherit', fontSize: 10, fontWeight: 600, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5, cursor: 'pointer' }}>
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={t[2]} /></svg>
-            {t[1]}
-          </button>
-        ))}
-      </nav>
+      {/* ── Live result + save ── */}
+      {!open && (
+        <div style={{ position: 'fixed', left: 0, right: 0, bottom: 0, background: 'rgba(11,13,16,0.92)', backdropFilter: 'blur(12px)', WebkitBackdropFilter: 'blur(12px)', borderTop: `1px solid ${K.line}`, padding: '10px 16px calc(env(safe-area-inset-bottom) + 10px)' }}>
+          <div style={{ maxWidth: 520, margin: '0 auto', display: 'flex', alignItems: 'center', gap: 12 }}>
+            <div style={{ flex: 1, display: 'flex', gap: 18, minWidth: 0 }}>
+              <span style={{ display: 'flex', flexDirection: 'column' }}><span style={{ fontSize: 10, color: K.mute, fontWeight: 600, letterSpacing: '0.06em' }}>FOB COST</span><span style={{ fontFamily: G, fontSize: 20, fontWeight: 600, whiteSpace: 'nowrap' }}>{fm.PT(rc.fob, false, calc.fx)}</span></span>
+              <span style={{ display: 'flex', flexDirection: 'column' }}><span style={{ fontSize: 10, color: K.mute, fontWeight: 600, letterSpacing: '0.06em' }}>MARGIN</span><span style={{ fontFamily: G, fontSize: 20, fontWeight: 600, whiteSpace: 'nowrap', color: mcol(rc.margin, calc.fx) }}>{fm.PT(rc.margin, true, calc.fx, false)}</span></span>
+            </div>
+            <button onClick={saveCalc} style={{ height: 48, padding: '0 22px', borderRadius: 12, border: 0, background: K.fg, color: K.bg, fontFamily: 'inherit', fontSize: 15, fontWeight: 700, cursor: 'pointer', flexShrink: 0 }}>{editing ? 'Update' : 'Save'}</button>
+          </div>
+        </div>
+      )}
+
+      {open && (open === 'avg'
+        ? avg && <Overview avg mines={mines} r={avg} p={avg.p} fm={fm} close={() => setOpen(null)} openMine={setOpen} cur={cur} setCur={setCur} />
+        : (() => { const m = mines.find((x) => x.id === open); return m ? <Overview key={m.id} mine={m} p={m.p} r={compute(m.p)} fm={fm} close={() => setOpen(null)}
+            upd={(o) => updMine(m.id, { p: o })} rename={(name) => updMine(m.id, { name })} del={() => delMine(m.id)} dup={() => dupMine(m)} toCalc={() => toCalc(m)} cur={cur} setCur={setCur} /> : null; })())}
     </div>
   );
 }
 
-/* Horizontal mine chips: Average + each mine + add */
-function MinePicker({ mines, sel, setSel, addMine, nm }) {
-  const ref = useRef(null);
-  useEffect(() => { const el = ref.current?.querySelector('[data-on="1"]'); el && el.scrollIntoView({ block: 'nearest', inline: 'center' }); }, [sel]);
-  const chip = (on) => ({ flexShrink: 0, height: 34, padding: '0 14px', borderRadius: 17, border: `1px solid ${on ? K.fg : K.bd}`, background: on ? K.fg : 'transparent', color: on ? K.bg : K.soft, fontFamily: 'inherit', fontSize: 13, fontWeight: 600, cursor: 'pointer', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 6 });
-  return (
-    <div ref={ref} style={{ display: 'flex', gap: 6, overflowX: 'auto', margin: '0 -20px', padding: '0 20px', scrollbarWidth: 'none' }}>
-      {mines.length > 1 && (
-        <button data-on={sel === 'all' ? '1' : '0'} onClick={() => setSel('all')} style={chip(sel === 'all')}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10" /></svg>
-          Average · {mines.length}
-        </button>)}
-      {mines.map((m) => <button key={m.id} data-on={sel === m.id ? '1' : '0'} onClick={() => setSel(m.id)} style={chip(sel === m.id)}>{nm(m)}</button>)}
-      <button onClick={addMine} aria-label="Add a mine" style={{ ...chip(false), padding: '0 12px', borderStyle: 'dashed', color: K.mute }}>+ Mine</button>
-    </div>
-  );
+function fmtFor(usd) {
+  const sgn = (v) => (v < 0 ? '−' : '');
+  const conv = (mad, fx) => (usd ? mad / fx : mad);
+  const num = (v) => (usd ? Math.abs(v).toFixed(1) : Math.round(Math.abs(v)).toLocaleString('en-US'));
+  return {
+    usd,
+    PT: (mad, plus, fx, unit = true) => { const v = conv(mad, fx); return (plus && v > 0.05 ? '+' : sgn(v)) + num(v) + (unit ? (usd ? ' USD/t' : ' MAD/t') : ''); },
+    N: (mad, fx) => num(conv(mad, fx)),
+    M: (mad, fx) => { const v = conv(mad, fx), a = Math.abs(v), u = usd ? ' USD' : ' MAD';
+      if (a >= 1e6) return sgn(v) + (a / 1e6).toFixed(2) + ' M' + u; if (a >= 1e4) return sgn(v) + (a / 1e3).toFixed(1) + 'k' + u; return sgn(v) + Math.round(a).toLocaleString('en-US') + u; },
+    unit: usd ? 'USD/t' : 'MAD/t',
+    pct: (x) => (x < 0 ? '−' : '') + (Math.abs(x) * 100).toFixed(Math.abs(x * 100 - Math.round(x * 100)) > 0.05 ? 1 : 0) + '%',
+    t: (t) => Math.round(t).toLocaleString('en-US') + ' t',
+  };
 }
+const mcol = (m, fx) => (m >= 5 * fx ? K.green : m >= 0 ? K.amber : K.red);
+const showVal = (k, v) => (F[k].pct ? +(v * 100).toFixed(1) : +(+v).toFixed(2));
 
-function Seg({ opts, val, set, small }) {
+function Seg({ opts, val, set }) {
   return (
     <div style={{ display: 'flex', border: `1px solid ${K.bd}`, borderRadius: 10, padding: 2, gap: 2, flexShrink: 0 }}>
       {opts.map(([k, l]) => (
-        <button key={k} onClick={() => set(k)} style={{ flex: small ? '0 0 auto' : '1 1 0', minWidth: 48, height: small ? 32 : 36, padding: '0 10px', border: 0, borderRadius: 8, fontFamily: 'inherit', fontSize: 12, fontWeight: 600, cursor: 'pointer', background: val === k ? K.fg : 'transparent', color: val === k ? K.bg : K.mute }}>{l}</button>
+        <button key={k} onClick={() => set(k)} style={{ minWidth: 48, height: 32, padding: '0 10px', border: 0, borderRadius: 8, fontFamily: 'inherit', fontSize: 12, fontWeight: 600, cursor: 'pointer', background: val === k ? K.fg : 'transparent', color: val === k ? K.bg : K.mute }}>{l}</button>
       ))}
     </div>
   );
 }
 
-/* ───────────────────────── DASHBOARD ───────────────────────── */
-function CostTab({ p, r, upd, isAll, mines, shared, setSel, PT, N, F, fT, pct, mc, usd, fx, nm }) {
-  const tgt = (p.target ?? 10) * p.fx;
-  // margin after a change, for one mine or for the weighted average of all mines
-  const marginWith = (fShared, fMine) => {
-    if (!isAll) return compute(fMine(fShared({ ...p }))).margin;
-    const sh = fShared({ ...shared });
-    const b = computeBlend(sh, mines.map((m) => ({ ...m, v: pickMine(fMine({ ...sh, ...m.v })) })));
-    return b.margin;
-  };
-  const id = (x) => x;
-  const sens = [
-    ['Rock price −10 MAD', marginWith(id, (q) => ({ ...q, ore: q.ore - 10 }))],
-    ['Recovery +1 point', marginWith(id, (q) => ({ ...q, rec: q.rec + 0.01 }))],
-    ['Tailings +5 USD', marginWith((q) => ({ ...q, tail: q.tail + 5 }), id)],
-    ['Sale price +1 USD', marginWith((q) => ({ ...q, sale: q.sale + 1 }), id)],
-    ['Trucking to port −10 MAD', marginWith((q) => ({ ...q, log2: q.log2 - 10 }), id)],
-  ].map(([l, m]) => ({ l, d: m - r.margin })).sort((a, b) => b.d - a.d);
-  const conc = r.concMonth;
-  const ranked = useMemo(() => mines.map((m) => { const q = { ...shared, ...m.v }; return { m, q, c: compute(q), mx: maxOreFor(q, tgt) }; }).sort((a, b) => b.c.margin - a.c.margin), [mines, shared, tgt]);
-  const mxOre = !isAll ? maxOreFor(p, tgt) : null, beOre = !isAll ? maxOreFor(p, 0) : null;
-  const saleBE = r.fob / p.fx;
-  const room = (v, now) => { const d = v - now; return <span style={{ color: d >= 0 ? K.green : K.red }}>{d >= 0 ? '+' : '−'}{Math.round(Math.abs(d))} vs {Math.round(now)} today</span>; };
+/* number with − / + squares; tap the number to type */
+function Num({ k, val, set, compact }) {
+  const f = F[k], shown = showVal(k, val);
+  const [edit, setEdit] = useState(null);
+  const commit = () => { if (edit !== null && edit !== '' && !isNaN(+edit)) set(clampK(k, f.pct ? +edit / 100 : +edit)); setEdit(null); };
   return (
-    <>
-      <div style={card}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-          <div style={kick}>{isAll ? 'AVERAGE MARGIN · ALL MINES' : 'MARGIN PER TONNE'}</div>
-          <Stepper v={p.sale + ' USD'} minus={() => upd({ sale: Math.max(0, p.sale - 1) })} plus={() => upd({ sale: p.sale + 1 })} label="FOB sale price" />
-        </div>
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
-          <span style={{ fontFamily: G, fontSize: 44, fontWeight: 600, letterSpacing: '-0.02em', lineHeight: 1, color: mc(r.margin) }}>{(r.margin > 0 ? '+' : r.margin < 0 ? '−' : '') + N(Math.abs(r.margin))}</span>
-          <span style={{ fontSize: 14, color: K.mute }}>{usd ? 'USD/t' : 'MAD/t'} · {pct(r.marginPct)} of sale</span>
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0,1fr))', gap: 6 }}>
-          <Mini l="SALE FOB" v={PT(r.saleMAD)} s={p.port_name} />
-          <Mini l="FOB COST" v={PT(r.fob)} s={'≈ ' + saleBE.toFixed(1) + ' USD'} />
-          <Mini l="PER MONTH" v={conc ? F(r.profitMonth).replace(/ (MAD|USD)$/, '') : '—'} s={conc ? fT(conc) + ' conc.' : 'set feed/month'} c={mc(r.margin)} />
-        </div>
-      </div>
-
-      <div style={card}>
-        <div style={kick}>COST BREAKDOWN · PER TONNE OF CONCENTRATE</div>
-        {r.lines.filter((l) => l.basis === 'feed').map((l) => (
-          <Row key={l.k} l={l.label} s={`${N(l.v / r.feed)}${isAll ? ' avg' : ''} × ${r.feed.toFixed(2)} t feed`} v={PT(l.v)} />
-        ))}
-        <Row l="Tailings sold" s={`${r.tailT.toFixed(2)} t × ${p.tail} USD EXW Nkob`} v={PT(-r.credit)} vc={K.green} />
-        <Row l="EXW Nkob · concentrate" s="after tailings credit" v={PT(r.lines.filter((l) => l.basis === 'feed').reduce((a, l) => a + l.v, 0) - r.credit)} bold top />
-        {r.lines.filter((l) => l.basis === 'conc').map((l) => (
-          <Row key={l.k} l={l.label} s="per t concentrate" v={PT(l.v)} />
-        ))}
-        <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: `1px solid ${K.line}`, paddingTop: 10, alignItems: 'baseline' }}>
-          <span style={{ fontSize: 14, fontWeight: 700 }}>FOB cost</span>
-          <span style={{ fontFamily: G, fontSize: 20, fontWeight: 600 }}>{PT(r.fob)}</span>
-        </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
-          <span style={{ color: K.soft }}>Sale FOB {p.port_name}</span><b>{PT(r.saleMAD)}</b>
-        </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-          <span style={{ fontSize: 14, fontWeight: 700 }}>Margin</span>
-          <span style={{ fontFamily: G, fontSize: 20, fontWeight: 600, color: mc(r.margin) }}>{PT(r.margin, true)}</span>
-        </div>
-      </div>
-
-      {isAll ? (
-        <div style={{ ...card, padding: '4px 16px', gap: 0 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 0 6px' }}>
-            <span style={kick}>MINES · BEST MARGIN FIRST</span>
-            <span style={{ fontSize: 12, fontWeight: 700, color: r.inProfit === mines.length ? K.green : r.inProfit ? K.amber : K.red }}>{r.inProfit}/{mines.length} in profit</span>
-          </div>
-          {ranked.map(({ m, c, mx }) => (
-            <button key={m.id} onClick={() => setSel(m.id)} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, padding: '11px 0', border: 0, borderTop: `1px solid ${K.line}`, background: 'transparent', color: K.fg, fontFamily: 'inherit', textAlign: 'left', cursor: 'pointer', width: '100%' }}>
-              <span style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
-                <span style={{ fontSize: 14, fontWeight: 700 }}>{nm(m)}<span style={{ color: K.dim, fontWeight: 400 }}> ›</span></span>
-                <span style={{ fontSize: 11, color: K.mute }}>Pays {m.v.ore} · max {Math.round(mx)} MAD for +{p.target} USD · {pct(m.v.rec)}</span>
-              </span>
-              <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, flexShrink: 0 }}>
-                <b style={{ fontSize: 14, color: mc(c.margin) }}>{PT(c.margin, true)}</b>
-                <span style={{ fontSize: 11, color: K.mute }}>FOB {PT(c.fob)}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-      ) : (
-        <div style={{ ...card, padding: '4px 16px', gap: 0 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 0 6px', gap: 10 }}>
-            <span style={kick}>DECIDE</span>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: K.mute }}>Target
-              <Stepper v={'+' + p.target + ' USD'} minus={() => upd({ target: Math.max(0, p.target - 1) })} plus={() => upd({ target: p.target + 1 })} label="target margin" />
-            </span>
-          </div>
-          <Decide l={`Max rock price for +${p.target} USD/t`} s={room(mxOre, p.ore)} v={Math.round(mxOre) + ' MAD'} c={mxOre >= p.ore ? K.green : K.red} />
-          <Decide l="Max rock price to break even" s={room(beOre, p.ore)} v={Math.round(beOre) + ' MAD'} />
-          <Decide l="Recovery needed to break even" s={<span>today {pct(p.rec)}</span>} v={r.beRec == null || r.beRec >= 1 ? 'Not reachable' : r.beRec <= 0 ? 'Any' : pct(r.beRec)} c={r.beRec != null && r.beRec < p.rec ? K.green : K.red} />
-          <Decide l="Lowest sale price to break even" s={<span>selling at {p.sale} USD</span>} v={saleBE.toFixed(1) + ' USD'} c={saleBE <= p.sale ? K.green : K.red} />
-        </div>
-      )}
-
-      <div style={{ ...card, padding: '4px 16px', gap: 0 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 0 6px' }}>
-          <span style={kick}>WHAT MOVES THE MARGIN</span>
-          <span style={{ ...kick, letterSpacing: '0.04em' }}>PER T{conc ? ' · PER MONTH' : ''}</span>
-        </div>
-        {sens.map((x) => (
-          <div key={x.l} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, padding: '10px 0', borderTop: `1px solid ${K.line}`, fontSize: 13 }}>
-            <span style={{ color: K.soft }}>{x.l}</span>
-            <span style={{ display: 'flex', gap: 10, whiteSpace: 'nowrap' }}>
-              <b style={{ color: K.green }}>{PT(x.d, true).replace(/\/t$/, '')}</b>
-              {conc > 0 && <span style={{ color: K.mute, minWidth: 64, textAlign: 'right' }}>{(x.d >= 0 ? '+' : '') + F(x.d * conc).replace(/ (MAD|USD)$/, '')}</span>}
-            </span>
-          </div>
-        ))}
-      </div>
-
-      <HowCard {...{ p, r, isAll, PT, F, pct, usd }} />
-    </>
+    <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      <button aria-label={'Lower ' + f.l} onClick={() => set(clampK(k, val - f.st))} style={sqBtn}>−</button>
+      <input inputMode="decimal" value={edit ?? shown} onFocus={(e) => { setEdit(String(shown)); setTimeout(() => e.target.select(), 0); }}
+        onChange={(e) => setEdit(e.target.value.replace(',', '.'))} onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && e.target.blur()}
+        style={{ width: compact ? 52 : 0, flex: compact ? '0 0 auto' : 1, minWidth: 0, textAlign: 'center', background: 'transparent', border: 0, borderBottom: `1px dashed ${edit !== null ? K.fg : 'transparent'}`, color: K.fg, fontFamily: 'inherit', fontSize: compact ? 14 : 17, fontWeight: 700, padding: '2px 0', outline: 'none' }} />
+      <button aria-label={'Raise ' + f.l} onClick={() => set(clampK(k, val + f.st))} style={sqBtn}>+</button>
+    </span>
   );
 }
 
-function Decide({ l, s, v, c }) {
+function Tile({ k, val, set }) {
+  const f = F[k];
   return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '10px 0', borderTop: `1px solid ${K.line}` }}>
-      <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-        <span style={{ fontSize: 13, fontWeight: 600 }}>{l}</span>
-        <span style={{ fontSize: 11, color: K.mute }}>{s}</span>
+    <div style={{ background: K.sub, border: `1px solid ${K.line}`, borderRadius: 12, padding: '10px 10px 8px', display: 'flex', flexDirection: 'column', gap: 6, minWidth: 0 }}>
+      <span style={{ display: 'flex', justifyContent: 'space-between', gap: 6 }}>
+        <span style={{ fontSize: 12, fontWeight: 600, color: K.soft, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{f.l}</span>
+        <span style={{ fontSize: 10, color: K.dim, flexShrink: 0 }}>{f.u}</span>
       </span>
-      <b style={{ fontSize: 15, color: c || K.fg, whiteSpace: 'nowrap' }}>{v}</b>
+      <Num k={k} val={val} set={set} />
     </div>
   );
 }
 
-function HowCard({ p, r, isAll, PT, F, pct, usd }) {
-  const R = p.rec, L = Math.max(0, p.loss), Tq = Math.max(0, 1 - R - L);
+function ListRow({ onClick, title, sub, fob, m, fx, fm, avg, hi }) {
+  return (
+    <button onClick={onClick} style={{ ...card, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: '14px 16px', color: K.fg, fontFamily: 'inherit', textAlign: 'left', cursor: 'pointer',
+      border: `1px solid ${hi ? K.green : avg ? '#2A323C' : K.cardBd}`, background: avg ? '#151A20' : K.card, transition: 'border-color .4s' }}>
+      <span style={{ display: 'flex', flexDirection: 'column', gap: 4, minWidth: 0 }}>
+        <span style={{ fontSize: 15, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 6 }}>
+          {avg && <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h10" /></svg>}
+          {title}
+        </span>
+        <span style={{ fontSize: 11, color: K.mute }}>{sub}</span>
+      </span>
+      <span style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
+        <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
+          <span style={{ fontFamily: G, fontSize: 17, fontWeight: 600, color: mcol(m, fx) }}>{fm.PT(m, true, fx)}</span>
+          <span style={{ fontSize: 11, color: K.mute }}>FOB {fob}</span>
+        </span>
+        <span style={{ color: K.dim, fontSize: 18 }}>›</span>
+      </span>
+    </button>
+  );
+}
+
+/* ───────────────────────── MINE OVERVIEW ───────────────────────── */
+function Overview({ mine, avg, mines, p, r, fm, close, upd, rename, del, dup, toCalc, openMine, cur, setCur }) {
+  const [snap] = useState(() => (mine ? { ...mine.p } : null));
+  const [delAsk, setDelAsk] = useState(false);
+  const ref = useRef(null);
+  useEffect(() => { ref.current && ref.current.scrollTo(0, 0); }, [mine?.id, avg]);
+  const fx = p.fx;
+  const changed = mine && Object.keys(snap).some((k) => snap[k] !== mine.p[k]);
+  const feedSum = r.lines.filter((l) => l.basis === 'feed').reduce((a, l) => a + l.v, 0);
+  const exw = feedSum - r.credit;
+  const edit = !avg;
+  const setK = (k) => (v) => upd({ [k]: v });
+  const L = Object.fromEntries(r.lines.map((l) => [l.k, l.v]));
+  const feedTx = (k) => `MAD per t rock × ${r.feed.toFixed(2)}`;
+
+  const line = (k, label, sub, v, color) => (
+    <div key={label} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '10px 0', borderTop: `1px solid ${K.line}` }}>
+      <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10 }}>
+        <span style={{ fontSize: 14, fontWeight: 600 }}>{label}</span>
+        <b style={{ fontSize: 15, color: color || K.fg, whiteSpace: 'nowrap' }}>{v}</b>
+      </span>
+      <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+        <span style={{ fontSize: 11, color: K.mute, minWidth: 0 }}>{sub}</span>
+        {k && edit && <Num k={k} val={p[k]} set={setK(k)} compact />}
+      </span>
+    </div>
+  );
+  const total = (label, v, color, size = 20) => (
+    <div key={label} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', padding: '12px 0', borderTop: `1px solid ${K.bd}` }}>
+      <span style={{ fontSize: 14, fontWeight: 700 }}>{label}</span>
+      <span style={{ fontFamily: G, fontSize: size, fontWeight: 600, color: color || K.fg }}>{v}</span>
+    </div>
+  );
+  const portN = p.port_name || 'Agadir';
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: K.bg, zIndex: 10, display: 'flex', flexDirection: 'column', animation: 'up .22s ease-out' }}>
+      <style>{'@keyframes up{from{transform:translateY(24px);opacity:.4}to{transform:none;opacity:1}}'}</style>
+      <div style={{ padding: 'calc(env(safe-area-inset-top) + 12px) 16px 10px', borderBottom: `1px solid ${K.line}` }}>
+        <div style={{ maxWidth: 520, margin: '0 auto', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <button onClick={close} style={{ border: 0, background: 'transparent', color: K.soft, fontFamily: 'inherit', fontSize: 15, fontWeight: 600, cursor: 'pointer', padding: '8px 0' }}>‹ Mines</button>
+          <Seg opts={[['MAD', 'MAD'], ['USD', 'USD']]} val={cur} set={setCur} />
+        </div>
+      </div>
+      <div ref={ref} style={{ flex: 1, overflowY: 'auto' }}>
+        <div style={{ maxWidth: 520, margin: '0 auto', padding: '16px 16px calc(env(safe-area-inset-bottom) + 32px)', display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: '0 4px' }}>
+            <span style={kick}>{avg ? `WEIGHTED BY TONNES · ${mines.length} MINES` : 'MINE · TAP NAME TO RENAME'}</span>
+            {avg ? <h1 style={{ margin: 0, fontSize: 26, fontWeight: 700 }}>Average of all mines</h1>
+              : <input value={mine.name} onChange={(e) => rename(e.target.value)} style={{ margin: 0, fontSize: 26, fontWeight: 700, background: 'transparent', border: 0, color: K.fg, fontFamily: 'inherit', padding: 0, outline: 'none', width: '100%' }} />}
+          </div>
+
+          <div style={card}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+              <span style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={kick}>FOB COST</span>
+                <span style={{ fontFamily: G, fontSize: 34, fontWeight: 600, lineHeight: 1 }}>{fm.N(r.fob, fx)}</span>
+                <span style={{ fontSize: 12, color: K.mute }}>{fm.unit} · {portN}</span>
+              </span>
+              <span style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={kick}>MARGIN</span>
+                <span style={{ fontFamily: G, fontSize: 34, fontWeight: 600, lineHeight: 1, color: mcol(r.margin, fx) }}>{(r.margin > 0 ? '+' : r.margin < 0 ? '−' : '') + fm.N(Math.abs(r.margin), fx)}</span>
+                <span style={{ fontSize: 12, color: K.mute }}>{fm.unit} · {fm.pct(r.marginPct)} of sale</span>
+              </span>
+            </div>
+            {r.concMonth > 0 && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0,1fr))', gap: 6 }}>
+                <Mini l="PER MONTH" v={fm.M(r.profitMonth, fx)} c={mcol(r.margin, fx)} />
+                <Mini l="CONCENTRATE" v={fm.t(r.concMonth)} />
+                <Mini l="TAILINGS" v={fm.t(r.tailMonth)} />
+              </div>
+            )}
+            {changed && <button onClick={() => upd(snap)} style={{ ...btn2, flex: 'none', height: 36, color: K.amber, borderColor: '#4A3B1A' }}>Undo changes since opening</button>}
+          </div>
+
+          <div style={{ ...card, padding: '6px 16px 4px', gap: 0 }}>
+            <div style={{ ...kick, padding: '10px 0 6px', display: 'flex', justifyContent: 'space-between' }}><span>COSTS PER T CONCENTRATE</span>{edit && <span style={{ color: K.dim }}>tap − +</span>}</div>
+            {line('rec', 'Recovery', `% · ${r.feed.toFixed(2)} t rock per t concentrate`, fm.pct(p.rec))}
+            {line('ore', 'Rock', feedTx('ore'), fm.PT(L.ore, false, fx, false))}
+            {line('log1', 'Truck to Nkob', feedTx('log1'), fm.PT(L.log1, false, fx, false))}
+            {line('jig', 'Jigging', feedTx('jig'), fm.PT(L.jig, false, fx, false))}
+            {line('tail', 'Tailings sold', `USD per t · ${r.tailT.toFixed(2)} t sold EXW`, fm.PT(-r.credit, false, fx, false), K.green)}
+            {total('At Nkob (EXW)', fm.PT(exw, false, fx), null, 17)}
+            {line('log2', 'Truck to ' + portN, 'MAD per t concentrate', fm.PT(L.log2, false, fx, false))}
+            {line('port', 'Port fees', 'MAD per t concentrate', fm.PT(L.port, false, fx, false))}
+            {L.other ? line(null, 'Other costs', 'per t concentrate', fm.PT(L.other, false, fx, false)) : null}
+            {total('FOB cost', fm.PT(r.fob, false, fx))}
+            {line('sale', 'Sale price', `USD per t · × ${+(+fx).toFixed(2)} MAD`, fm.PT(r.saleMAD, false, fx, false))}
+            {total('Margin', fm.PT(r.margin, true, fx), mcol(r.margin, fx))}
+            {edit && <div style={{ display: 'flex', gap: 8, padding: '2px 0 14px', flexWrap: 'wrap' }}>
+              <MiniEdit k="loss" p={p} set={setK('loss')} />
+              <MiniEdit k="fx" p={p} set={setK('fx')} />
+              <MiniEdit k="feedMonth" p={p} set={setK('feedMonth')} />
+            </div>}
+          </div>
+
+          {avg && (
+            <div style={{ ...card, padding: '4px 16px', gap: 0 }}>
+              <div style={{ ...kick, padding: '12px 0 6px' }}>MINES · BEST MARGIN FIRST</div>
+              {mines.map((m) => ({ m, c: compute(m.p) })).sort((a, b) => b.c.margin - a.c.margin).map(({ m, c }) => (
+                <button key={m.id} onClick={() => openMine(m.id)} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, padding: '11px 0', border: 0, borderTop: `1px solid ${K.line}`, background: 'transparent', color: K.fg, fontFamily: 'inherit', textAlign: 'left', cursor: 'pointer' }}>
+                  <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}><span style={{ fontSize: 14, fontWeight: 700 }}>{m.name} <span style={{ color: K.dim, fontWeight: 400 }}>›</span></span><span style={{ fontSize: 11, color: K.mute }}>{fm.t(m.p.feedMonth)}/month · {fm.pct(m.p.rec)}</span></span>
+                  <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}><b style={{ color: mcol(c.margin, m.p.fx) }}>{fm.PT(c.margin, true, m.p.fx)}</b><span style={{ fontSize: 11, color: K.mute }}>FOB {fm.PT(c.fob, false, m.p.fx)}</span></span>
+                </button>))}
+            </div>
+          )}
+
+          <WhereRockGoes p={p} />
+          {!avg && <ChartRecovery p={p} r={r} fm={fm} />}
+          {!avg && <ChartRock p={p} fm={fm} />}
+          <HowCard p={p} fm={fm} />
+
+          {!avg && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <button onClick={toCalc} style={btn2}>Edit in calculator</button>
+                <button onClick={dup} style={btn2}>Duplicate</button>
+              </div>
+              <button onClick={() => (delAsk ? del() : setDelAsk(true))} style={{ ...btn2, flex: 'none', color: delAsk ? K.red : K.mute, borderColor: delAsk ? K.red : K.bd }}>{delAsk ? 'Tap again to delete ' + mine.name : 'Delete'}</button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MiniEdit({ k, p, set }) {
+  return (
+    <div style={{ flex: '1 1 140px', background: K.sub, border: `1px solid ${K.line}`, borderRadius: 10, padding: '8px 8px 6px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+      <span style={{ fontSize: 11, color: K.mute, fontWeight: 600 }}>{F[k].l} <span style={{ color: K.dim, fontWeight: 400 }}>{F[k].u}</span></span>
+      <Num k={k} val={p[k]} set={set} />
+    </div>
+  );
+}
+
+function Mini({ l, v, c }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, background: K.sub, borderRadius: 8, padding: 8, minWidth: 0 }}>
+      <span style={{ fontSize: 10, fontWeight: 600, letterSpacing: '0.06em', color: K.mute }}>{l}</span>
+      <span style={{ fontSize: 14, fontWeight: 700, color: c || K.fg }}>{v}</span>
+    </div>
+  );
+}
+
+function WhereRockGoes({ p }) {
+  const R = p.rec, L = Math.max(0, p.loss), T = Math.max(0, 1 - R - L);
+  const parts = [['Concentrate', R, K.fg, 'exported'], ['Tailings', T, K.green, 'sold EXW Nkob'], ['Dust', L, K.dim, 'lost']];
+  return (
+    <div style={card}>
+      <div style={kick}>WHERE 100 T OF ROCK GOES</div>
+      <div style={{ display: 'flex', gap: 8 }}>
+        {parts.map(([l, x, c, s]) => (
+          <div key={l} style={{ flex: Math.max(0.16, x), background: K.sub, borderRadius: 10, padding: '10px', borderTop: `3px solid ${c}`, minWidth: 0 }}>
+            <div style={{ fontFamily: G, fontSize: 22, fontWeight: 600 }}>{+(x * 100).toFixed(1)}<span style={{ fontSize: 13, color: K.mute }}> t</span></div>
+            <div style={{ fontSize: 12, fontWeight: 600 }}>{l}</div>
+            <div style={{ fontSize: 10, color: K.mute, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{s}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function LineChart({ xs, ys, xLab, cur, aria }) {
+  const W = 340, H = 160, pl = 8, pr = 8, pt = 14, pb = 22;
+  const all = [...ys, 0];
+  const y0 = Math.min(...all), y1 = Math.max(...all), pad = (y1 - y0) * 0.12 || 1;
+  const X = (i) => pl + (i / (xs.length - 1)) * (W - pl - pr), Y = (v) => pt + (1 - (v - (y0 - pad)) / (y1 - y0 + 2 * pad)) * (H - pt - pb);
+  const pos = ys.map((v, i) => X(i).toFixed(1) + ',' + Y(v).toFixed(1)).join(' ');
+  const ticks = [0, Math.floor((xs.length - 1) / 2), xs.length - 1];
+  const yz = Y(0);
+  return (
+    <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label={aria}>
+      <defs><clipPath id={aria + 'a'}><rect x="0" y="0" width={W} height={yz} /></clipPath><clipPath id={aria + 'b'}><rect x="0" y={yz} width={W} height={H} /></clipPath></defs>
+      <line x1={pl} x2={W - pr} y1={yz} y2={yz} stroke={K.bd} strokeWidth="1" />
+      <text x={W - pr} y={yz - 4} textAnchor="end" fontSize="10" fill={K.mute}>break-even</text>
+      <polyline points={pos} fill="none" stroke={K.green} strokeWidth="2" strokeLinejoin="round" clipPath={`url(#${aria}a)`} />
+      <polyline points={pos} fill="none" stroke={K.red} strokeWidth="2" strokeLinejoin="round" clipPath={`url(#${aria}b)`} />
+      {cur != null && <circle cx={X(cur)} cy={Y(ys[cur])} r="5" fill={K.bg} stroke={K.fg} strokeWidth="2" />}
+      {ticks.map((i) => <text key={i} x={X(i)} y={H - 6} fontSize="10" fill={K.mute} textAnchor={i === 0 ? 'start' : i === xs.length - 1 ? 'end' : 'middle'}>{xLab(xs[i])}</text>)}
+    </svg>
+  );
+}
+
+function ChartRecovery({ p, r, fm }) {
+  const xs = []; for (let x = 0.45; x <= 0.9001; x += 0.01) xs.push(+x.toFixed(2));
+  const conv = (v) => (fm.usd ? v / p.fx : v);
+  const ys = xs.map((R) => conv(compute({ ...p, rec: R }).margin));
+  const ci = xs.reduce((b, x, i) => (Math.abs(x - p.rec) < Math.abs(xs[b] - p.rec) ? i : b), 0);
+  const be = r.beRec;
+  return (
+    <div style={card}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
+        <span style={kick}>MARGIN BY RECOVERY</span>
+        <span style={{ fontSize: 12, color: K.mute }}>break-even <b style={{ color: K.fg }}>{be == null || be >= 1 ? 'never' : be <= 0 ? 'any' : fm.pct(be)}</b></span>
+      </div>
+      <LineChart xs={xs} ys={ys} cur={ci} xLab={(x) => Math.round(x * 100) + '%'} aria="recov" />
+      <div style={{ fontSize: 12, color: K.mute }}>Each extra point of recovery: <b style={{ color: K.fg }}>{fm.PT(compute({ ...p, rec: p.rec + 0.01 }).margin - r.margin, true, p.fx)}</b></div>
+    </div>
+  );
+}
+
+function ChartRock({ p, fm }) {
+  const lo = Math.max(0, Math.round((p.ore - 150) / 10) * 10), xs = []; for (let x = lo; x <= lo + 300; x += 10) xs.push(x);
+  const conv = (v) => (fm.usd ? v / p.fx : v);
+  const ys = xs.map((o) => conv(compute({ ...p, ore: o }).margin));
+  const ci = xs.reduce((b, x, i) => (Math.abs(x - p.ore) < Math.abs(xs[b] - p.ore) ? i : b), 0);
+  const be = maxOreFor(p, 0), t10 = maxOreFor(p, 10 * p.fx);
+  return (
+    <div style={card}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+        <span style={kick}>MARGIN BY ROCK PRICE</span>
+        <span style={{ fontSize: 12, color: K.mute }}>MAD/t at the mine</span>
+      </div>
+      <LineChart xs={xs} ys={ys} cur={ci} xLab={(x) => x} aria="rock" />
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+        <Mini l="MAX TO BREAK EVEN" v={Math.round(be) + ' MAD'} c={be >= p.ore ? K.green : K.red} />
+        <Mini l="MAX FOR +10 USD/T" v={Math.round(t10) + ' MAD'} c={t10 >= p.ore ? K.green : K.red} />
+      </div>
+    </div>
+  );
+}
+
+function HowCard({ p, fm }) {
+  const [open, setOpen] = useState(false);
+  const R = p.rec, Lo = Math.max(0, p.loss), Tq = Math.max(0, 1 - R - Lo);
   const perFeed = p.ore + p.log1 + p.jig, tailMAD = p.tail * p.fx;
   const spent = 100 * perFeed, back = 100 * Tq * tailMAD, conc = 100 * R;
   const exw = (spent - back) / conc, after = (p.log2 || 0) + (p.port || 0) + (p.other || 0);
   const n0 = (x) => (Math.round(x * 10) / 10).toLocaleString('en-US');
-  const M = (mad) => F(mad);
+  const M = (v) => fm.M(v, p.fx);
+  if (!open) return (
+    <button onClick={() => setOpen(true)} style={{ ...card, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', color: K.fg, fontFamily: 'inherit', cursor: 'pointer', padding: '14px 16px' }}>
+      <span style={kick}>HOW IT'S CALCULATED</span><span style={{ fontSize: 13, color: K.mute }}>show ›</span>
+    </button>);
   const step = (i, t, d, v, c) => (
     <div style={{ display: 'flex', gap: 12, padding: '10px 0', borderTop: `1px solid ${K.line}` }}>
       <span style={{ width: 20, height: 20, borderRadius: 10, background: K.sub, border: `1px solid ${K.bd}`, fontSize: 11, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{i}</span>
@@ -299,323 +472,30 @@ function HowCard({ p, r, isAll, PT, F, pct, usd }) {
       <b style={{ fontSize: 13, color: c || K.fg, whiteSpace: 'nowrap', alignSelf: 'center' }}>{v}</b>
     </div>);
   const mono = { fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", fontSize: 12, lineHeight: 1.6, color: K.soft, background: K.sub, borderRadius: 8, padding: '10px 12px', overflowX: 'auto', whiteSpace: 'pre' };
-  const [open, setOpen] = useState(false);
-  if (!open) return (
-    <button onClick={() => setOpen(true)} style={{ ...card, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', color: K.fg, fontFamily: 'inherit', cursor: 'pointer', padding: '14px 16px' }}>
-      <span style={kick}>HOW IT'S CALCULATED</span><span style={{ fontSize: 13, color: K.mute }}>FOB {PT(exw + after)} ›</span>
-    </button>);
   return (
     <div style={{ ...card, padding: '4px 16px 16px', gap: 0 }}>
-      <button onClick={() => setOpen(false)} style={{ ...kick, padding: '12px 0 6px', background: 'transparent', border: 0, textAlign: 'left', cursor: 'pointer', fontFamily: 'inherit', display: 'flex', justifyContent: 'space-between' }}><span>HOW IT'S CALCULATED · 100 T OF ROCK{isAll ? ' · AVERAGE' : ''}</span><span>HIDE</span></button>
-      {step(1, 'Buy 100 t of rock', `${n0(p.ore)} mine + ${n0(p.log1)} haul + ${n0(p.jig)} jigging = ${n0(perFeed)} MAD per t`, M(spent))}
-      {step(2, 'The plant splits it', `${n0(conc)} t concentrate · ${n0(100 * Tq)} t tailings · ${n0(100 * L)} t lost`, '')}
-      {step(3, 'Sell the tailings', `${n0(100 * Tq)} t × ${p.tail} USD (${n0(tailMAD)} MAD)`, '−' + M(back), K.green)}
-      {step(4, 'Concentrate cost at Nkob', `(${M(spent)} − ${M(back)}) ÷ ${n0(conc)} t`, PT(exw))}
-      {step(5, 'Take it to the boat', `Nkob → ${p.port_name} ${n0(p.log2)} + port ${n0(p.port)}${p.other ? ' + other ' + n0(p.other) : ''}`, '+' + PT(after))}
+      <button onClick={() => setOpen(false)} style={{ ...kick, padding: '12px 0 6px', background: 'transparent', border: 0, textAlign: 'left', cursor: 'pointer', fontFamily: 'inherit', display: 'flex', justifyContent: 'space-between' }}><span>HOW IT'S CALCULATED · 100 T OF ROCK</span><span>HIDE</span></button>
+      {step(1, 'Buy 100 t of rock', `${n0(p.ore)} mine + ${n0(p.log1)} truck + ${n0(p.jig)} jigging = ${n0(perFeed)} MAD per t`, M(spent))}
+      {step(2, 'The plant splits it', `${n0(conc)} t concentrate · ${n0(100 * Tq)} t tailings · ${n0(100 * Lo)} t dust`, '')}
+      {step(3, 'Sell the tailings', `${n0(100 * Tq)} t × ${n0(p.tail)} USD (${n0(tailMAD)} MAD)`, '−' + M(back), K.green)}
+      {step(4, 'Concentrate cost at Nkob', `(${M(spent)} − ${M(back)}) ÷ ${n0(conc)} t`, fm.PT(exw, false, p.fx))}
+      {step(5, 'Take it to the boat', `truck ${n0(p.log2)} + port ${n0(p.port)}${p.other ? ' + other ' + n0(p.other) : ''}`, '+' + fm.PT(after, false, p.fx))}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', borderTop: `1px solid ${K.line}`, padding: '10px 0 12px' }}>
         <span style={{ fontSize: 14, fontWeight: 700 }}>FOB cost</span>
-        <span style={{ fontFamily: G, fontSize: 20, fontWeight: 600 }}>{PT(exw + after)}</span>
+        <span style={{ fontFamily: G, fontSize: 20, fontWeight: 600 }}>{fm.PT(exw + after, false, p.fx)}</span>
       </div>
-      <div style={{ ...kick, padding: '0 0 6px' }}>THE FORMULA</div>
-      <div style={mono}>{`FOB = ( Mine + Haul + Jig
-        − Tail% × Tail price )
+      <div style={mono}>{`FOB = ( Mine + Truck + Jig
+        − Tailings% × Tailings price )
         ÷ Recovery
-      + Nkob→Port + Port fees
+      + Truck to port + Port fees
 
-Tail% = 1 − Recovery − Losses
+Tailings% = 100% − Recovery − Dust
 
 = ( ${n0(p.ore)} + ${n0(p.log1)} + ${n0(p.jig)}
-    − ${pct(Tq)} × ${n0(tailMAD)} )
-        ÷ ${pct(R)}
+    − ${fm.pct(Tq)} × ${n0(tailMAD)} )
+        ÷ ${fm.pct(R)}
       + ${n0(p.log2)} + ${n0(p.port)}${p.other ? ' + ' + n0(p.other) : ''}
 = ${n0(exw + after)} MAD/t`}</div>
-      {usd && <div style={{ fontSize: 11, color: K.mute, paddingTop: 6 }}>Formula in MAD · ÷ {p.fx} for USD</div>}
     </div>
-  );
-}
-
-function MineRow({ onClick, name, sub, fob, margin, mcol, fobV, max, lo = 0, sale, chev = true }) {
-  const sc = (v) => (Math.min(1, Math.max(0, (v - lo) / (max - lo || 1))) * 100).toFixed(1) + '%';
-  return (
-    <button onClick={onClick} style={{ display: 'flex', flexDirection: 'column', gap: 7, padding: '11px 0', borderTop: `1px solid ${K.line}`, borderLeft: 0, borderRight: 0, borderBottom: 0, background: 'transparent', color: K.fg, fontFamily: 'inherit', textAlign: 'left', cursor: 'pointer', width: '100%' }}>
-      <span style={{ display: 'flex', justifyContent: 'space-between', gap: 10, width: '100%' }}>
-        <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-          <span style={{ fontSize: 14, fontWeight: 700 }}>{name}{chev && <span style={{ color: K.dim, fontWeight: 400 }}> ›</span>}</span>
-          <span style={{ fontSize: 11, color: K.mute }}>{sub}</span>
-        </span>
-        <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2, flexShrink: 0 }}>
-          <b style={{ fontSize: 13 }}>{fob}</b>
-          <span style={{ fontSize: 11, color: mcol, fontWeight: 600 }}>{margin}</span>
-        </span>
-      </span>
-      {max > 0 && (
-        <span style={{ position: 'relative', height: 6, background: '#1A2028', borderRadius: 2, width: '100%' }}>
-          <span style={{ position: 'absolute', left: 0, top: 0, height: 6, borderRadius: 2, width: sc(fobV), background: mcol }} />
-          <span style={{ position: 'absolute', left: sc(sale), top: -3, width: 2, height: 12, background: K.fg }} />
-        </span>
-      )}
-    </button>
-  );
-}
-
-function Bar({ sale, cost }) {
-  const max = Math.max(sale, cost) * 1.05, w = (v) => (Math.max(0, v) / max * 100).toFixed(1) + '%';
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-      {[['Sale', sale, K.fg], ['FOB cost', cost, K.steel]].map(([l, v, c]) => (
-        <div key={l} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <span style={{ width: 62, fontSize: 12, color: K.mute }}>{l}</span>
-          <div style={{ flex: 1, height: 10, background: '#1A2028', borderRadius: 3, overflow: 'hidden' }}><div style={{ width: w(v), height: '100%', background: c, borderRadius: 3 }} /></div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/* ───────────────────────── INPUTS ───────────────────────── */
-function InputsTab({ p, r, upd, isAll, mine, renameMine, delMine, focusName, setFocusName, mines, setSel, nm }) {
-  const [confirmDel, setConfirmDel] = useState(false);
-  const nameRef = useRef(null);
-  useEffect(() => { setConfirmDel(false); }, [mine?.id]);
-  useEffect(() => { if (focusName && nameRef.current) { nameRef.current.focus(); setFocusName(false); } }, [focusName, mine?.id]);
-  const mineGroup = ['THIS MINE · PER TONNE OF FEED', [
-    ['ore', 'Feedstock ex-mine', 'MAD/t', 10, 0, 3000, 'Purchase price at the mine'],
-    ['log1', 'Logistics 1 · mine → Nkob', 'MAD/t', 5, 0, 1000, 'Truck haul to the plant'],
-    ['rec', 'Recovery', '%', 0.01, 0.2, 0.95, 'Concentrate out ÷ feed in'],
-    ['loss', 'Losses', '%', 0.005, 0, 0.3, 'Fines, moisture · not sold'],
-    ['feedMonth', 'Feed per month', 't', 250, 0, 100000, 'Also the weight in the average'],
-  ]];
-  const shared = [
-    ['NKOB PLANT · ALL MINES', [
-      ['jig', 'Jigging cost', 'MAD/t', 5, 0, 1000, 'Per tonne of feed'],
-    ]],
-    ['TO FOB · PER TONNE OF CONCENTRATE', [
-      ['log2', 'Logistics 2 · Nkob → port', 'MAD/t', 5, 0, 2000, 'Truck to ' + p.port_name],
-      ['port', 'Port fees', 'MAD/t', 5, 0, 1000, 'Handling, stevedoring, dues'],
-      ['other', 'Other costs', 'MAD/t', 5, 0, 2000, 'Overheads, analysis, bags…'],
-    ]],
-    ['PRICES', [
-      ['tail', 'Tailings value', 'USD/t', 1, 0, 300, 'EXW Nkob · ~70 FOB − 20 haul − 7 port'],
-      ['sale', 'FOB sale price', 'USD/t', 1, 0, 500, 'Concentrate, FOB ' + p.port_name],
-      ['fx', 'Exchange rate', 'MAD/USD', 0.05, 5, 15, '1 USD in MAD'],
-      ['target', 'Target margin', 'USD/t', 1, 0, 100, 'Sets the max rock price on the dashboard'],
-    ]],
-  ];
-  const levers = (items) => items.map(([k, l, u, st, mn, mx, hint]) => (
-    <Lever key={k + (mine?.id || '')} l={l} u={u} st={st} mn={mn} mx={mx} hint={ASSUMED[k] ? 'Assumed · confirm' : hint} hc={ASSUMED[k] ? K.amber : K.mute} val={p[k]} set={(v) => upd({ [k]: v })} />
-  ));
-  return (
-    <>
-      {isAll ? (
-        <div style={{ ...card, gap: 10 }}>
-          <div style={kick}>MINE INPUTS</div>
-          <div style={{ fontSize: 13, color: K.soft, lineHeight: 1.45 }}>Pick a mine to edit its price, haul, recovery and tonnage. The values below apply to every mine.</div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-            {mines.map((m) => <button key={m.id} onClick={() => setSel(m.id)} style={{ ...btn2, flex: '0 0 auto', padding: '0 14px' }}>{nm(m)}</button>)}
-          </div>
-        </div>
-      ) : (
-        <div style={{ ...card, padding: '6px 16px 12px', gap: 0 }}>
-          <div style={{ ...kick, padding: '10px 0 8px' }}>MINE NAME</div>
-          <input ref={nameRef} value={mine.name} onChange={(e) => renameMine(mine.id, e.target.value)} placeholder="e.g. Baraha · Taouz"
-            onKeyDown={(e) => e.key === 'Enter' && e.target.blur()}
-            style={{ height: 46, borderRadius: 10, border: `1px solid ${K.bd}`, background: K.sub, color: K.fg, padding: '0 12px', fontFamily: 'inherit', fontSize: 16, fontWeight: 600, outline: 'none', marginBottom: 6 }} />
-          <div style={{ ...kick, padding: '12px 0 6px' }}>{mineGroup[0]}</div>
-          {levers(mineGroup[1])}
-          {mines.length > 1 && <button onClick={() => (confirmDel ? delMine(mine.id) : setConfirmDel(true))}
-            style={{ ...btn2, marginTop: 10, color: confirmDel ? K.red : K.mute, borderColor: confirmDel ? K.red : K.bd }}>
-            {confirmDel ? 'Tap again to delete ' + nm(mine) : 'Delete this mine'}
-          </button>}
-        </div>
-      )}
-      <div style={{ ...card, gap: 8 }}>
-        <div style={kick}>PORT · ALL MINES</div>
-        <Seg opts={[['Agadir', 'Agadir'], ['Nador', 'Nador'], ['Casablanca', 'Casablanca']]} val={p.port_name} set={(v) => upd({ port_name: v })} />
-      </div>
-      {shared.map(([title, items]) => (
-        <div key={title} style={{ ...card, padding: '6px 16px 10px', gap: 0 }}>
-          <div style={{ ...kick, padding: '10px 0 6px' }}>{title}</div>
-          {levers(items)}
-        </div>
-      ))}
-      {!isAll && <div style={{ fontSize: 12, color: K.mute, lineHeight: 1.45, padding: '0 2px' }}>
-        Per tonne of concentrate: {r.feed.toFixed(2)} t feed, {r.tailT.toFixed(2)} t tailings, {(Math.max(0, p.loss) / p.rec).toFixed(2)} t lost.
-      </div>}
-    </>
-  );
-}
-
-function Lever({ l, u, st, mn, mx, hint, hc, val, set }) {
-  const isPct = u === '%';
-  const shown = isPct ? +(val * 100).toFixed(1) : val;
-  const [edit, setEdit] = useState(null);
-  const clamp = (v) => Math.min(mx, Math.max(mn, +(+v).toFixed(4)));
-  const commit = () => { if (edit !== null && edit !== '' && !isNaN(+edit)) set(clamp(isPct ? +edit / 100 : +edit)); setEdit(null); };
-  return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '9px 0', borderTop: `1px solid ${K.line}` }}>
-      <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
-        <span style={{ fontSize: 13, fontWeight: 600 }}>{l}</span>
-        <span style={{ fontSize: 11, color: hc }}>{hint}</span>
-      </span>
-      <span style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-        <button aria-label={'Lower ' + l} onClick={() => set(clamp(val - st))} style={step}>−</button>
-        <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: 74 }}>
-          <input inputMode="decimal" value={edit ?? shown} onFocus={(e) => { setEdit(String(shown)); setTimeout(() => e.target.select(), 0); }}
-            onChange={(e) => setEdit(e.target.value.replace(',', '.'))} onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && e.target.blur()}
-            style={{ width: 74, textAlign: 'center', background: 'transparent', border: 0, borderBottom: `1px dashed ${edit !== null ? K.fg : 'transparent'}`, color: K.fg, fontFamily: 'inherit', fontSize: 14, fontWeight: 700, padding: '2px 0', outline: 'none' }} />
-          <span style={{ fontSize: 10, color: K.mute }}>{u}</span>
-        </span>
-        <button aria-label={'Raise ' + l} onClick={() => set(clamp(val + st))} style={step}>+</button>
-      </span>
-    </div>
-  );
-}
-
-/* ───────────────────────── RECOVERY ───────────────────────── */
-function RecTab({ p, r, upd, isAll, mines, shared, setSel, PT, F, pct, mc, usd, fx, nm }) {
-  if (isAll) {
-    const rows = mines.map((m) => ({ m, c: compute({ ...shared, ...m.v }) }));
-    return (
-      <>
-        <div style={{ ...card, padding: '4px 16px', gap: 0 }}>
-          <div style={{ ...kick, padding: '12px 0 6px' }}>RECOVERY NOW VS BREAK-EVEN</div>
-          {rows.map(({ m, c }) => {
-            const be = c.beRec, ok = be != null && be > 0 && be < m.v.rec, reach = be != null && be < 1;
-            const w = (x) => (Math.min(1, Math.max(0, (x - 0.4) / 0.55)) * 100).toFixed(1) + '%';
-            return (
-              <button key={m.id} onClick={() => setSel(m.id)} style={{ display: 'flex', flexDirection: 'column', gap: 7, padding: '11px 0', border: 0, borderTop: `1px solid ${K.line}`, background: 'transparent', color: K.fg, fontFamily: 'inherit', textAlign: 'left', cursor: 'pointer' }}>
-                <span style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
-                  <span style={{ fontSize: 14, fontWeight: 700 }}>{nm(m)}<span style={{ color: K.dim, fontWeight: 400 }}> ›</span></span>
-                  <span style={{ fontSize: 12, color: K.mute }}>now <b style={{ color: K.fg }}>{pct(m.v.rec)}</b> · needs <b style={{ color: ok ? K.green : K.red }}>{!reach ? 'not reachable' : be <= 0 ? 'any' : pct(be)}</b></span>
-                </span>
-                <span style={{ position: 'relative', height: 6, background: '#1A2028', borderRadius: 2 }}>
-                  <span style={{ position: 'absolute', left: 0, height: 6, borderRadius: 2, width: w(m.v.rec), background: ok ? K.green : K.red }} />
-                  {reach && be > 0 && <span style={{ position: 'absolute', left: w(be), top: -3, width: 2, height: 12, background: K.amber }} />}
-                </span>
-              </button>);
-          })}
-        </div>
-        <div style={{ fontSize: 12, color: K.mute, lineHeight: 1.45, padding: '0 2px' }}>Bar from 40% to 95%. The amber mark is the recovery each mine needs to break even at {p.sale} USD. Tap a mine for its curve.</div>
-      </>
-    );
-  }
-  const lo = 0.4, hi = 0.9, Rs = [];
-  for (let x = lo; x <= hi + 1e-9; x += 0.01) Rs.push(+x.toFixed(2));
-  const conv = (m) => (usd ? m / fx : m);
-  const vals = Rs.map((R) => conv(fobAt(p, R)));
-  const sale = conv(r.saleMAD);
-  const yMax = Math.max(sale, ...vals) * 1.08, yMin = Math.min(sale, ...vals) * 0.85;
-  const W = 340, H = 170, x = (R) => 10 + (R - lo) / (hi - lo) * (W - 20), y = (v) => 10 + (1 - (v - yMin) / (yMax - yMin)) * (H - 30);
-  const pts = Rs.map((R, i) => x(R).toFixed(1) + ',' + y(vals[i]).toFixed(1)).join(' ');
-  const cx = x(Math.min(hi, Math.max(lo, p.rec))), cy = y(conv(r.fob));
-  const be = r.beRec != null && r.beRec > lo && r.beRec < hi ? r.beRec : null;
-  const pt1 = conv(fobAt(p, p.rec - 0.005)) - conv(fobAt(p, p.rec + 0.005));
-  const rows = [0.55, 0.6, 0.65, 0.7, 0.75, 0.8];
-  if (!rows.includes(+p.rec.toFixed(2))) { rows.push(+p.rec.toFixed(2)); rows.sort(); }
-  return (
-    <>
-      <div style={card}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-          <div style={kick}>RECOVERY</div>
-          <Stepper v={pct(p.rec)} minus={() => upd({ rec: Math.max(0.2, +(p.rec - 0.01).toFixed(3)) })} plus={() => upd({ rec: Math.min(0.95, +(p.rec + 0.01).toFixed(3)) })} label="recovery" />
-        </div>
-        <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
-          <span style={{ fontFamily: G, fontSize: 32, fontWeight: 600 }}>{PT(pt1 * (usd ? fx : 1))}</span>
-          <span style={{ fontSize: 13, color: K.mute }}>saved on FOB cost per extra point</span>
-        </div>
-        <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{ display: 'block' }} role="img" aria-label="FOB cost by recovery">
-          <line x1="10" x2={W - 10} y1={y(sale)} y2={y(sale)} stroke={K.green} strokeDasharray="3 4" strokeWidth="1.2" />
-          <text x={W - 10} y={y(sale) - 5} textAnchor="end" fontSize="10" fill={K.green} fontWeight="600">Sale {usd ? sale.toFixed(0) : Math.round(sale).toLocaleString('en-US')}</text>
-          <polyline points={pts} fill="none" stroke={K.fg} strokeWidth="1.8" strokeLinejoin="round" />
-          {be && <><line x1={x(be)} x2={x(be)} y1="8" y2={H - 20} stroke={K.amber} strokeWidth="1.2" /><text x={be > 0.72 ? x(be) - 4 : x(be) + 4} textAnchor={be > 0.72 ? 'end' : 'start'} y="18" fontSize="10" fill={K.amber} fontWeight="600">Break-even {pct(be)}</text></>}
-          <circle cx={cx} cy={cy} r="4.5" fill={K.bg} stroke={K.green} strokeWidth="2" />
-          {[0.4, 0.5, 0.6, 0.7, 0.8, 0.9].map((R) => <text key={R} x={x(R)} y={H - 4} fontSize="10" fill={K.mute} textAnchor="middle">{Math.round(R * 100)}%</text>)}
-        </svg>
-      </div>
-
-      <div style={{ ...card, padding: '4px 16px', gap: 0 }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', ...kick, padding: '12px 0 6px' }}>
-          <span>RECOVERY</span><span style={{ textAlign: 'right' }}>FOB</span><span style={{ textAlign: 'right' }}>MARGIN</span><span style={{ textAlign: 'right' }}>MONTH</span>
-        </div>
-        {rows.map((R) => { const c = compute({ ...p, rec: R }); const on = Math.abs(R - p.rec) < 0.001; return (
-          <button key={R} onClick={() => upd({ rec: R })} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr 1fr', padding: '10px 0', border: 0, borderTop: `1px solid ${K.line}`, fontSize: 13, background: 'transparent', color: K.fg, fontFamily: 'inherit', cursor: 'pointer', textAlign: 'left', fontWeight: on ? 700 : 500 }}>
-            <span style={{ color: on ? K.fg : K.soft }}>{pct(R)}{on ? ' ·' : ''}</span>
-            <span style={{ textAlign: 'right' }}>{PT(c.fob).replace(/ (MAD|USD)\/t/, '')}</span>
-            <span style={{ textAlign: 'right', color: mc(c.margin) }}>{PT(c.margin, true).replace(/ (MAD|USD)\/t/, '')}</span>
-            <span style={{ textAlign: 'right', color: K.soft }}>{F(c.profitMonth).replace(/ (MAD|USD)/, '')}</span>
-          </button>); })}
-      </div>
-      <div style={{ fontSize: 12, color: K.mute, lineHeight: 1.45, padding: '0 2px' }}>
-        Higher recovery spreads feed, haul and jigging over more concentrate, but leaves fewer tailings to sell at {p.tail} USD.
-      </div>
-    </>
-  );
-}
-
-/* ───────────────────────── MINES ───────────────────────── */
-function MinesTab({ mines, shared, blend, sel, setSel, setTab, addMine, PT, F, fT, pct, mc, nm }) {
-  const open = (id) => { setSel(id); setTab('cost'); };
-  const fobs = mines.map((m) => compute({ ...shared, ...m.v }).fob), saleM = shared.sale * shared.fx;
-  const max = Math.max(...fobs, saleM) * 1.02, lo = Math.min(...fobs, saleM) * 0.85;
-  return (
-    <>
-      <button onClick={() => addMine(null)} style={{ height: 48, borderRadius: 12, border: 0, background: K.fg, color: K.bg, fontFamily: 'inherit', fontSize: 14, fontWeight: 700, cursor: 'pointer' }}>+ Register a mine</button>
-      {mines.length > 1 && blend && (
-        <button onClick={() => open('all')} style={{ ...card, color: K.fg, fontFamily: 'inherit', textAlign: 'left', cursor: 'pointer', border: `1px solid ${sel === 'all' ? '#3A434F' : K.cardBd}`, gap: 8 }}>
-          <span style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', width: '100%' }}>
-            <span style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
-              <span style={kick}>AVERAGE OF {mines.length} MINES</span>
-              <span style={{ fontSize: 12, color: K.mute }}>Weighted by feed · {fT(blend.p.feedMonth)}/month · {pct(blend.p.rec)} recovery</span>
-            </span>
-            <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
-              <span style={{ fontFamily: G, fontSize: 20, fontWeight: 600, whiteSpace: 'nowrap' }}>{PT(blend.fob)}</span>
-              <span style={{ fontSize: 11, color: mc(blend.margin), fontWeight: 600 }}>{PT(blend.margin, true)}</span>
-            </span>
-          </span>
-        </button>
-      )}
-      <div style={{ ...card, padding: '4px 16px', gap: 0 }}>
-        <div style={{ ...kick, padding: '12px 0 6px' }}>{mines.length} {mines.length === 1 ? 'MINE' : 'MINES'} · TAP TO OPEN</div>
-        {mines.map((m) => { const c = compute({ ...shared, ...m.v }); return (
-          <MineRow key={m.id} onClick={() => open(m.id)} name={nm(m)} sub={`${m.v.ore} MAD feed · haul ${m.v.log1} · ${pct(m.v.rec)} · ${fT(m.v.feedMonth)}/month`}
-            fob={PT(c.fob)} margin={PT(c.margin, true)} mcol={mc(c.margin)} fobV={c.fob} max={max} lo={lo} sale={saleM} />); })}
-      </div>
-      <div style={{ fontSize: 12, color: K.mute, lineHeight: 1.45, padding: '0 2px' }}>
-        Each mine keeps its own price, haul, recovery, losses and monthly tonnage. Jigging, port, tailings value and sale price are the same for all. The white mark on each bar is the sale price.
-      </div>
-    </>
-  );
-}
-
-/* ───────────────────────── bits ───────────────────────── */
-function Mini({ l, v, c, s }) {
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, background: K.sub, borderRadius: 8, padding: 8, minWidth: 0 }}>
-      <span style={{ fontSize: 10, fontWeight: 600, letterSpacing: '0.06em', color: K.mute }}>{l}</span>
-      <span style={{ fontSize: 14, fontWeight: 700, color: c || K.fg }}>{v}</span>
-      {s && <span style={{ fontSize: 10, color: K.mute }}>{s}</span>}
-    </div>
-  );
-}
-function Row({ dot, l, s, v, vc, bold, top }) {
-  return (
-    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, fontSize: 13, ...(top ? { borderTop: `1px solid ${K.line}`, paddingTop: 10 } : {}) }}>
-      <span style={{ display: 'flex', alignItems: 'center', gap: 8, color: bold ? K.fg : K.soft, fontWeight: bold ? 700 : 400, minWidth: 0 }}>
-        {dot && <span style={{ width: 8, height: 8, borderRadius: 2, background: dot, flexShrink: 0, border: `1px solid ${K.bd}` }} />}
-        <span style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
-          <span>{l}</span>{s && <span style={{ fontSize: 11, color: K.mute }}>{s}</span>}
-        </span>
-      </span>
-      <b style={{ color: vc || K.fg, whiteSpace: 'nowrap' }}>{v}</b>
-    </div>
-  );
-}
-function Stepper({ v, minus, plus, label }) {
-  return (
-    <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-      <button aria-label={'Lower ' + label} onClick={minus} style={{ ...step, width: 40, height: 32 }}>−</button>
-      <span style={{ minWidth: 70, textAlign: 'center', fontSize: 13, fontWeight: 600 }}>{v}</span>
-      <button aria-label={'Raise ' + label} onClick={plus} style={{ ...step, width: 40, height: 32 }}>+</button>
-    </span>
   );
 }

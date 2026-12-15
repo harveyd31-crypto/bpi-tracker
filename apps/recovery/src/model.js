@@ -1,13 +1,13 @@
 // Nkob jig plant → FOB cost model. All money in MAD internally; per tonne of concentrate unless noted.
 
 export const DEFAULTS = {
-  ore: 380,        // MAD / t feed, ex-mine
+  ore: 370,        // MAD / t feed, ex-mine
   log1: 120,       // MAD / t feed, mine → Nkob
   rec: 0.67,       // recovery, t concentrate / t feed
   loss: 0.02,      // fines / moisture lost, share of feed
   jig: 80,         // MAD / t feed, jigging cost on feed tonnage
-  log2: 220,       // MAD / t conc, Nkob → port
-  port: 60,        // MAD / t conc, port fees
+  log2: 180,       // MAD / t conc, Nkob → port
+  port: 70,        // MAD / t conc, port fees
   other: 0,        // MAD / t conc, overheads, analysis, bagging…
   tail: 40,        // USD / t tailings, EXW Nkob (≈70 FOB − 20 logistics − 7 port, rounded down)
   sale: 98,        // USD / t conc, FOB sale price
@@ -92,4 +92,27 @@ export function maxOreFor(p, marginMAD) {
   const R = Math.max(0.01, p.rec), tailT = Math.max(0, 1 - R - p.loss) / R;
   const K = p.log2 + p.port + (p.other || 0);
   return (p.sale * p.fx - marginMAD - K + p.tail * p.fx * tailT) * R - p.log1 - p.jig;
+}
+
+// Average of saved estimates, each with its own full inputs, weighted by concentrate produced.
+export function blendFull(list) {
+  if (!list.length) return null;
+  const anyFeed = list.some((p) => p.feedMonth > 0);
+  const rs = list.map((p0) => { const p = { ...p0, feedMonth: anyFeed ? p0.feedMonth : 1000 }; return { p, c: compute(p) }; });
+  const conc = rs.reduce((a, x) => a + x.c.concMonth, 0) || 1;
+  const feedT = rs.reduce((a, x) => a + x.p.feedMonth, 0) || 1;
+  const w = (f) => rs.reduce((a, x) => a + f(x) * x.c.concMonth, 0) / conc;
+  const keys = ['ore', 'log1', 'jig', 'log2', 'port', 'other', 'tail', 'sale', 'fx', 'loss'];
+  const p = { ...rs[0].p, ...Object.fromEntries(keys.map((k) => [k, rs.reduce((a, x) => a + (x.p[k] || 0) * x.p.feedMonth, 0) / feedT])), rec: conc / feedT, feedMonth: anyFeed ? feedT : 0 };
+  const lines = ['ore', 'log1', 'jig', 'log2', 'port', 'other'].map((k) => {
+    const v = w((x) => (x.c.lines.find((l) => l.k === k) || { v: 0 }).v);
+    const l = rs[0].c.lines.find((q) => q.k === k) || { k, label: 'Other costs', basis: 'conc' };
+    return { ...l, v };
+  }).filter((l) => l.v || l.k !== 'other');
+  const gross = w((x) => x.c.gross), credit = w((x) => x.c.credit), fob = gross - credit;
+  const saleMAD = w((x) => x.c.saleMAD), margin = saleMAD - fob;
+  const tailMonth = rs.reduce((a, x) => a + x.c.tailMonth, 0);
+  return { blend: true, p, feed: feedT / conc, tailT: tailMonth / conc, lines, gross, credit, fob, saleMAD, margin,
+    marginPct: saleMAD ? margin / saleMAD : 0, concMonth: anyFeed ? conc : 0, tailMonth: anyFeed ? tailMonth : 0,
+    profitMonth: anyFeed ? conc * margin : 0, inProfit: rs.filter((x) => x.c.margin >= 0).length };
 }
