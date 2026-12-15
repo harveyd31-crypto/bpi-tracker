@@ -11,7 +11,7 @@ export const DEFAULTS = {
   other: 0,        // MAD / t conc, overheads, analysis, bagging…
   tail: 40,        // USD / t tailings, EXW Nkob (≈70 FOB − 20 logistics − 7 port, rounded down)
   sale: 98,        // USD / t conc, FOB sale price
-  fx: 9.2,         // MAD per USD
+  fx: 10,          // MAD per USD
   feedMonth: 3000, // t feed per month
   port_name: 'Agadir',
 };
