@@ -15,13 +15,18 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 
 function initial() {
   const v2 = load(LS2, null);
-  if (v2 && v2.mines) return { ...v2, shared: { ...pickShared(DEFAULTS), ...v2.shared } };
+  if (v2 && v2.mines) {
+    const sh = { ...pickShared(DEFAULTS), ...v2.shared };
+    // one-time update (15 Dec 2026): tailings 40 USD EXW Nkob, 10 MAD/USD
+    if (!v2.mig40) { sh.tail = 40; sh.fx = 10; }
+    return { ...v2, shared: sh, mig40: true };
+  }
   // migrate v1 (single case + saved scenarios)
   const p = { ...DEFAULTS, ...load('recovery-v1', {}) };
   const sc = load('recovery-scenarios-v1', []);
   const mines = sc.length ? sc.map((s) => ({ id: uid() + s.id, name: s.name, v: pickMine({ ...DEFAULTS, ...s.p }) }))
     : [{ id: uid(), name: 'Mine 1', v: pickMine(p) }];
-  return { shared: pickShared(p), mines, sel: mines[0].id };
+  return { shared: { ...pickShared(p), tail: 40, fx: 10 }, mines, sel: mines[0].id, mig40: true };
 }
 
 const card = { background: K.card, border: `1px solid ${K.cardBd}`, borderRadius: 16, padding: 16, display: 'flex', flexDirection: 'column', gap: 12 };
