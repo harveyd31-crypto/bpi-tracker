@@ -84,7 +84,7 @@ export default function App() {
       <div style={{ maxWidth: 520, margin: '0 auto', padding: '0 16px calc(env(safe-area-inset-bottom) + 110px)' }}>
         <header style={{ padding: 'calc(env(safe-area-inset-top) + 18px) 4px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <img src="/icon-192.png?v=2" alt="" width="44" height="44" style={{ borderRadius: 11, display: 'block' }} />
+            <img src="/icon-192.png?v=3" alt="" width="44" height="44" style={{ borderRadius: 11, display: 'block' }} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
               <div style={kick}>NKOB JIG PLANT · FOB COST</div>
               <h1 style={{ margin: 0, fontSize: 26, fontWeight: 700, letterSpacing: '-0.01em', lineHeight: 1.05 }}>Recovery</h1>
