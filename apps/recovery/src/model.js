@@ -53,3 +53,35 @@ export function compute(p) {
 }
 
 export const fobAt = (p, R) => compute({ ...p, rec: R }).fob;
+
+// per-mine inputs; everything else is shared by the plant / market
+export const MINE_KEYS = ['ore', 'log1', 'rec', 'loss', 'feedMonth'];
+export const pickMine = (p) => Object.fromEntries(MINE_KEYS.map((k) => [k, p[k]]));
+export const pickShared = (p) => Object.fromEntries(Object.keys(DEFAULTS).filter((k) => !MINE_KEYS.includes(k)).map((k) => [k, p[k]]));
+
+// Blend of several mines, weighted by monthly feed (equal weights if no tonnage given).
+export function computeBlend(shared, mines) {
+  if (!mines.length) return null;
+  const anyFeed = mines.some((m) => m.v.feedMonth > 0);
+  const rs = mines.map((m) => {
+    const p = { ...shared, ...m.v, feedMonth: anyFeed ? m.v.feedMonth : 1000 };
+    return { m, p, c: compute(p) };
+  });
+  const conc = rs.reduce((a, x) => a + x.c.concMonth, 0) || 1;
+  const feedT = rs.reduce((a, x) => a + x.p.feedMonth, 0) || 1;
+  const w = (f) => rs.reduce((a, x) => a + f(x) * x.c.concMonth, 0) / conc;  // per t conc
+  const wf = (f) => rs.reduce((a, x) => a + f(x) * x.p.feedMonth, 0) / feedT; // per t feed
+  const base = rs[0].c;
+  const lines = base.lines.map((l, i) => ({ ...l, v: w((x) => x.c.lines[i].v) }));
+  const gross = w((x) => x.c.gross), credit = w((x) => x.c.credit), fob = gross - credit;
+  const saleMAD = shared.sale * shared.fx, margin = saleMAD - fob;
+  const tailMonth = rs.reduce((a, x) => a + x.c.tailMonth, 0);
+  const p = { ...shared, ore: wf((x) => x.p.ore), log1: wf((x) => x.p.log1), loss: wf((x) => x.p.loss), rec: conc / feedT, feedMonth: anyFeed ? feedT : 0 };
+  return {
+    blend: true, p, rows: rs,
+    feed: feedT / conc, tailT: tailMonth / conc, lines, gross, credit, fob, saleMAD, margin,
+    marginPct: saleMAD ? margin / saleMAD : 0, beRec: null, maxOre: null,
+    concMonth: anyFeed ? conc : 0, tailMonth: anyFeed ? tailMonth : 0, profitMonth: anyFeed ? conc * margin : 0,
+    inProfit: rs.filter((x) => x.c.margin >= 0).length,
+  };
+}
