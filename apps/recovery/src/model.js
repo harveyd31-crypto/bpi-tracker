@@ -14,6 +14,7 @@ export const DEFAULTS = {
   fx: 10,          // MAD per USD
   feedMonth: 3000, // t feed per month
   port_name: 'Agadir',
+  target: 10,      // USD / t concentrate, margin we want
 };
 
 // which inputs are still assumptions to confirm
@@ -84,4 +85,11 @@ export function computeBlend(shared, mines) {
     concMonth: anyFeed ? conc : 0, tailMonth: anyFeed ? tailMonth : 0, profitMonth: anyFeed ? conc * margin : 0,
     inProfit: rs.filter((x) => x.c.margin >= 0).length,
   };
+}
+
+// highest rock price (MAD/t feed) that still leaves `marginMAD` per t concentrate
+export function maxOreFor(p, marginMAD) {
+  const R = Math.max(0.01, p.rec), tailT = Math.max(0, 1 - R - p.loss) / R;
+  const K = p.log2 + p.port + (p.other || 0);
+  return (p.sale * p.fx - marginMAD - K + p.tail * p.fx * tailT) * R - p.log1 - p.jig;
 }

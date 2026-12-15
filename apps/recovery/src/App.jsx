@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULTS, ASSUMED, MINE_KEYS, compute, computeBlend, fobAt, pickMine, pickShared } from './model.js';
+import { DEFAULTS, ASSUMED, MINE_KEYS, compute, computeBlend, fobAt, maxOreFor, pickMine, pickShared } from './model.js';
 
 const K = {
   bg: '#0B0D10', card: '#12161B', cardBd: '#1E242C', line: '#1A1F26', bd: '#262D36', sub: '#0F1317',
@@ -89,7 +89,7 @@ export default function App() {
     ['mines', 'Mines', 'M2 20l7-12 4 6 3-4 6 10z'],
   ];
   const where = isAll ? `ALL ${mines.length} MINES · AVERAGE` : nm(mine).toUpperCase();
-  const titles = { cost: [where, 'FOB cost'], inputs: [where, 'Inputs'], rec: [where, 'Recovery'], mines: ['REGISTERED AT NKOB', 'Mines'] };
+  const titles = { cost: [where, 'Dashboard'], inputs: [where, 'Inputs'], rec: [where, 'Recovery'], mines: ['REGISTERED AT NKOB', 'Mines'] };
 
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: K.bg, color: K.fg, fontFamily: 'Inter, system-ui, sans-serif', fontVariantNumeric: 'tabular-nums', maxWidth: 520, margin: '0 auto', width: '100%' }}>
@@ -152,90 +152,110 @@ function Seg({ opts, val, set, small }) {
 }
 
 /* ───────────────────────── DASHBOARD ───────────────────────── */
-function CostTab({ p, r, upd, isAll, mines, shared, setSel, PT, N, F, fT, pct, mc, usd, nm }) {
-  const cols = { ore: '#E9EDF1', log1: '#9FB3C8', jig: '#7C93B5', log2: '#56677B', port: '#3A434F', other: '#2A323C' };
-  const fgs = { ore: '#0B0D10', log1: '#0B0D10', jig: '#0B0D10', log2: '#E9EDF1', port: '#E9EDF1', other: '#B9C2CC' };
-  const tot = r.gross;
-  const ranked = useMemo(() => mines.map((m) => ({ m, c: compute({ ...shared, ...m.v }) })).sort((a, b) => a.c.fob - b.c.fob), [mines, shared]);
+function CostTab({ p, r, upd, isAll, mines, shared, setSel, PT, N, F, fT, pct, mc, usd, fx, nm }) {
+  const tgt = (p.target ?? 10) * p.fx;
+  // margin after a change, for one mine or for the weighted average of all mines
+  const marginWith = (fShared, fMine) => {
+    if (!isAll) return compute(fMine(fShared({ ...p }))).margin;
+    const sh = fShared({ ...shared });
+    const b = computeBlend(sh, mines.map((m) => ({ ...m, v: pickMine(fMine({ ...sh, ...m.v })) })));
+    return b.margin;
+  };
+  const id = (x) => x;
+  const sens = [
+    ['Rock price −10 MAD', marginWith(id, (q) => ({ ...q, ore: q.ore - 10 }))],
+    ['Recovery +1 point', marginWith(id, (q) => ({ ...q, rec: q.rec + 0.01 }))],
+    ['Tailings +5 USD', marginWith((q) => ({ ...q, tail: q.tail + 5 }), id)],
+    ['Sale price +1 USD', marginWith((q) => ({ ...q, sale: q.sale + 1 }), id)],
+    ['Trucking to port −10 MAD', marginWith((q) => ({ ...q, log2: q.log2 - 10 }), id)],
+  ].map(([l, m]) => ({ l, d: m - r.margin })).sort((a, b) => b.d - a.d);
+  const conc = r.concMonth;
+  const ranked = useMemo(() => mines.map((m) => { const q = { ...shared, ...m.v }; return { m, q, c: compute(q), mx: maxOreFor(q, tgt) }; }).sort((a, b) => b.c.margin - a.c.margin), [mines, shared, tgt]);
+  const mxOre = !isAll ? maxOreFor(p, tgt) : null, beOre = !isAll ? maxOreFor(p, 0) : null;
+  const saleBE = r.fob / p.fx;
+  const room = (v, now) => { const d = v - now; return <span style={{ color: d >= 0 ? K.green : K.red }}>{d >= 0 ? '+' : '−'}{Math.round(Math.abs(d))} vs {Math.round(now)} today</span>; };
   return (
     <>
       <div style={card}>
-        <div style={kick}>{isAll ? 'AVERAGE FOB COST · WEIGHTED BY FEED' : 'FOB COST · ONE TONNE OF CONCENTRATE'}</div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <div style={kick}>{isAll ? 'AVERAGE MARGIN · ALL MINES' : 'MARGIN PER TONNE'}</div>
+          <Stepper v={p.sale + ' USD'} minus={() => upd({ sale: Math.max(0, p.sale - 1) })} plus={() => upd({ sale: p.sale + 1 })} label="FOB sale price" />
+        </div>
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 10, flexWrap: 'wrap' }}>
-          <span style={{ fontFamily: G, fontSize: 44, fontWeight: 600, letterSpacing: '-0.02em', lineHeight: 1 }}>{N(r.fob)}</span>
-          <span style={{ fontSize: 14, color: K.mute }}>{usd ? 'USD/t' : 'MAD/t'} · after tailings credit</span>
+          <span style={{ fontFamily: G, fontSize: 44, fontWeight: 600, letterSpacing: '-0.02em', lineHeight: 1, color: mc(r.margin) }}>{(r.margin > 0 ? '+' : r.margin < 0 ? '−' : '') + N(Math.abs(r.margin))}</span>
+          <span style={{ fontSize: 14, color: K.mute }}>{usd ? 'USD/t' : 'MAD/t'} · {pct(r.marginPct)} of sale</span>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0,1fr))', gap: 6 }}>
-          <Mini l="RECOVERY" v={pct(p.rec)} s={isAll ? 'blended' : 'this mine'} />
-          <Mini l="FEED" v={r.feed.toFixed(2) + ' t'} s="per t concentrate" />
-          <Mini l="TAILINGS" v={r.tailT.toFixed(2) + ' t'} s="sold per t conc." />
+          <Mini l="SALE FOB" v={PT(r.saleMAD)} s={p.port_name} />
+          <Mini l="FOB COST" v={PT(r.fob)} s={'≈ ' + saleBE.toFixed(1) + ' USD'} />
+          <Mini l="PER MONTH" v={conc ? F(r.profitMonth).replace(/ (MAD|USD)$/, '') : '—'} s={conc ? fT(conc) + ' conc.' : 'set feed/month'} c={mc(r.margin)} />
         </div>
       </div>
 
-      {isAll && (
+      {isAll ? (
         <div style={{ ...card, padding: '4px 16px', gap: 0 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 0 6px' }}>
-            <span style={kick}>MINES · CHEAPEST FIRST</span>
+            <span style={kick}>MINES · BEST MARGIN FIRST</span>
             <span style={{ fontSize: 12, fontWeight: 700, color: r.inProfit === mines.length ? K.green : r.inProfit ? K.amber : K.red }}>{r.inProfit}/{mines.length} in profit</span>
           </div>
-          {ranked.map(({ m, c }) => (
-            <MineRow key={m.id} onClick={() => setSel(m.id)} name={nm(m)} sub={`${m.v.ore} MAD · ${pct(m.v.rec)} · ${fT(m.v.feedMonth)}/month`} fob={PT(c.fob)} margin={PT(c.margin, true)} mcol={mc(c.margin)} fobV={c.fob} max={Math.max(...ranked.map((x) => x.c.fob), r.saleMAD) * 1.02} lo={Math.min(...ranked.map((x) => x.c.fob), r.saleMAD) * 0.85} sale={r.saleMAD} />
+          {ranked.map(({ m, c, mx }) => (
+            <button key={m.id} onClick={() => setSel(m.id)} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, padding: '11px 0', border: 0, borderTop: `1px solid ${K.line}`, background: 'transparent', color: K.fg, fontFamily: 'inherit', textAlign: 'left', cursor: 'pointer', width: '100%' }}>
+              <span style={{ display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 }}>
+                <span style={{ fontSize: 14, fontWeight: 700 }}>{nm(m)}<span style={{ color: K.dim, fontWeight: 400 }}> ›</span></span>
+                <span style={{ fontSize: 11, color: K.mute }}>Pays {m.v.ore} · max {Math.round(mx)} MAD for +{p.target} USD · {pct(m.v.rec)}</span>
+              </span>
+              <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3, flexShrink: 0 }}>
+                <b style={{ fontSize: 14, color: mc(c.margin) }}>{PT(c.margin, true)}</b>
+                <span style={{ fontSize: 11, color: K.mute }}>FOB {PT(c.fob)}</span>
+              </span>
+            </button>
           ))}
         </div>
+      ) : (
+        <div style={{ ...card, padding: '4px 16px', gap: 0 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 0 6px', gap: 10 }}>
+            <span style={kick}>DECIDE</span>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: K.mute }}>Target
+              <Stepper v={'+' + p.target + ' USD'} minus={() => upd({ target: Math.max(0, p.target - 1) })} plus={() => upd({ target: p.target + 1 })} label="target margin" />
+            </span>
+          </div>
+          <Decide l={`Max rock price for +${p.target} USD/t`} s={room(mxOre, p.ore)} v={Math.round(mxOre) + ' MAD'} c={mxOre >= p.ore ? K.green : K.red} />
+          <Decide l="Max rock price to break even" s={room(beOre, p.ore)} v={Math.round(beOre) + ' MAD'} />
+          <Decide l="Recovery needed to break even" s={<span>today {pct(p.rec)}</span>} v={r.beRec == null || r.beRec >= 1 ? 'Not reachable' : r.beRec <= 0 ? 'Any' : pct(r.beRec)} c={r.beRec != null && r.beRec < p.rec ? K.green : K.red} />
+          <Decide l="Lowest sale price to break even" s={<span>selling at {p.sale} USD</span>} v={saleBE.toFixed(1) + ' USD'} c={saleBE <= p.sale ? K.green : K.red} />
+        </div>
       )}
 
-      <div style={card}>
-        <div style={kick}>WHERE THE COST COMES FROM</div>
-        <div style={{ display: 'flex', height: 44, borderRadius: 8, overflow: 'hidden', gap: 2 }}>
-          {r.lines.map((l) => { const s = l.v / tot; return (
-            <div key={l.k} style={{ width: (s * 100).toFixed(1) + '%', background: cols[l.k], color: fgs[l.k], fontSize: 11, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', whiteSpace: 'nowrap' }}>{s > 0.11 ? N(l.v) : ''}</div>); })}
+      <div style={{ ...card, padding: '4px 16px', gap: 0 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 0 6px' }}>
+          <span style={kick}>WHAT MOVES THE MARGIN</span>
+          <span style={{ ...kick, letterSpacing: '0.04em' }}>PER T{conc ? ' · PER MONTH' : ''}</span>
         </div>
-        {r.lines.filter((l) => l.basis === 'feed').map((l) => (
-          <Row key={l.k} dot={cols[l.k]} l={l.label} s={`${N(l.v / r.feed)}${isAll ? ' avg' : ''} × ${r.feed.toFixed(2)} t feed`} v={PT(l.v)} />
+        {sens.map((x) => (
+          <div key={x.l} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, padding: '10px 0', borderTop: `1px solid ${K.line}`, fontSize: 13 }}>
+            <span style={{ color: K.soft }}>{x.l}</span>
+            <span style={{ display: 'flex', gap: 10, whiteSpace: 'nowrap' }}>
+              <b style={{ color: K.green }}>{PT(x.d, true).replace(/\/t$/, '')}</b>
+              {conc > 0 && <span style={{ color: K.mute, minWidth: 64, textAlign: 'right' }}>{(x.d >= 0 ? '+' : '') + F(x.d * conc).replace(/ (MAD|USD)$/, '')}</span>}
+            </span>
+          </div>
         ))}
-        <Row dot={K.green} l="Tailings sold" s={`${r.tailT.toFixed(2)} t × ${p.tail} USD EXW plant`} v={PT(-r.credit)} vc={K.green} />
-        <Row l="EXW Nkob · concentrate" s="after tailings credit" v={PT(r.lines.filter((l) => l.basis === 'feed').reduce((a, l) => a + l.v, 0) - r.credit)} bold top />
-        {r.lines.filter((l) => l.basis === 'conc').map((l) => (
-          <Row key={l.k} dot={cols[l.k]} l={l.label} s="per t concentrate" v={PT(l.v)} />
-        ))}
-        <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: `1px solid ${K.line}`, paddingTop: 10, alignItems: 'baseline' }}>
-          <span style={{ fontSize: 14, fontWeight: 700 }}>FOB cost</span>
-          <span style={{ fontFamily: G, fontSize: 20, fontWeight: 600 }}>{PT(r.fob)}</span>
-        </div>
       </div>
 
-      <div style={card}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-          <div style={kick}>AGAINST THE SALE PRICE</div>
-          <Stepper v={p.sale + ' USD/t'} minus={() => upd({ sale: Math.max(0, p.sale - 1) })} plus={() => upd({ sale: p.sale + 1 })} label="FOB sale price" />
-        </div>
-        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 10 }}>
-          <span style={{ fontFamily: G, fontSize: 32, fontWeight: 600, color: mc(r.margin) }}>{PT(r.margin, true)}</span>
-          <span style={{ fontSize: 13, color: K.mute }}>{pct(r.marginPct)} of sale</span>
-        </div>
-        <Bar sale={r.saleMAD} cost={r.fob} />
-        {!isAll && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 6 }}>
-            <Mini l="BREAK-EVEN RECOVERY" v={r.beRec == null || r.beRec >= 1 ? 'Not reachable' : r.beRec <= 0 ? 'Any' : pct(r.beRec)} c={r.beRec != null && r.beRec < p.rec ? K.green : K.red} />
-            <Mini l="MAX FEED PRICE" v={PT(r.maxOre)} s="per t feed, at this recovery" c={r.maxOre >= p.ore ? K.green : K.red} />
-          </div>
-        )}
-      </div>
-
-      {p.feedMonth > 0 && (
-        <div style={card}>
-          <div style={kick}>A MONTH AT {fT(p.feedMonth)} FEED{isAll ? ' · ALL MINES' : ''}</div>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0,1fr))', gap: 6 }}>
-            <Mini l="CONCENTRATE" v={fT(r.concMonth)} />
-            <Mini l="TAILINGS SOLD" v={fT(r.tailMonth)} />
-            <Mini l="MARGIN" v={F(r.profitMonth).replace(/ (MAD|USD)$/, '')} s={usd ? 'USD' : 'MAD'} c={mc(r.margin)} />
-          </div>
-          <Row l="Tailings revenue" v={F(r.tailMonth * p.tail * p.fx)} />
-          <Row l="Cash needed for feed + haul + jig" v={F(p.feedMonth * (p.ore + p.log1 + p.jig))} />
-        </div>
-      )}
       <HowCard {...{ p, r, isAll, PT, F, pct, usd }} />
     </>
+  );
+}
+
+function Decide({ l, s, v, c }) {
+  return (
+    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '10px 0', borderTop: `1px solid ${K.line}` }}>
+      <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>{l}</span>
+        <span style={{ fontSize: 11, color: K.mute }}>{s}</span>
+      </span>
+      <b style={{ fontSize: 15, color: c || K.fg, whiteSpace: 'nowrap' }}>{v}</b>
+    </div>
   );
 }
 
@@ -256,9 +276,14 @@ function HowCard({ p, r, isAll, PT, F, pct, usd }) {
       <b style={{ fontSize: 13, color: c || K.fg, whiteSpace: 'nowrap', alignSelf: 'center' }}>{v}</b>
     </div>);
   const mono = { fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", fontSize: 12, lineHeight: 1.6, color: K.soft, background: K.sub, borderRadius: 8, padding: '10px 12px', overflowX: 'auto', whiteSpace: 'pre' };
+  const [open, setOpen] = useState(false);
+  if (!open) return (
+    <button onClick={() => setOpen(true)} style={{ ...card, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', color: K.fg, fontFamily: 'inherit', cursor: 'pointer', padding: '14px 16px' }}>
+      <span style={kick}>HOW IT'S CALCULATED</span><span style={{ fontSize: 13, color: K.mute }}>FOB {PT(exw + after)} ›</span>
+    </button>);
   return (
     <div style={{ ...card, padding: '4px 16px 16px', gap: 0 }}>
-      <div style={{ ...kick, padding: '12px 0 6px' }}>HOW IT'S CALCULATED · 100 T OF ROCK{isAll ? ' · AVERAGE' : ''}</div>
+      <button onClick={() => setOpen(false)} style={{ ...kick, padding: '12px 0 6px', background: 'transparent', border: 0, textAlign: 'left', cursor: 'pointer', fontFamily: 'inherit', display: 'flex', justifyContent: 'space-between' }}><span>HOW IT'S CALCULATED · 100 T OF ROCK{isAll ? ' · AVERAGE' : ''}</span><span>HIDE</span></button>
       {step(1, 'Buy 100 t of rock', `${n0(p.ore)} mine + ${n0(p.log1)} haul + ${n0(p.jig)} jigging = ${n0(perFeed)} MAD per t`, M(spent))}
       {step(2, 'The plant splits it', `${n0(conc)} t concentrate · ${n0(100 * Tq)} t tailings · ${n0(100 * L)} t lost`, '')}
       {step(3, 'Sell the tailings', `${n0(100 * Tq)} t × ${p.tail} USD (${n0(tailMAD)} MAD)`, '−' + M(back), K.green)}
@@ -350,6 +375,7 @@ function InputsTab({ p, r, upd, isAll, mine, renameMine, delMine, focusName, set
       ['tail', 'Tailings value', 'USD/t', 1, 0, 300, 'EXW Nkob · ~70 FOB − 20 haul − 7 port'],
       ['sale', 'FOB sale price', 'USD/t', 1, 0, 500, 'Concentrate, FOB ' + p.port_name],
       ['fx', 'Exchange rate', 'MAD/USD', 0.05, 5, 15, '1 USD in MAD'],
+      ['target', 'Target margin', 'USD/t', 1, 0, 100, 'Sets the max rock price on the dashboard'],
     ]],
   ];
   const levers = (items) => items.map(([k, l, u, st, mn, mx, hint]) => (
