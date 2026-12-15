@@ -28,9 +28,9 @@ function initial() {
 
 // every input: label, unit, step, min, max
 const F = {
-  ore:       { l: 'Rock price', u: 'MAD/t', st: 10, mn: 0, mx: 3000 },
+  ore:       { l: 'Barite price', u: 'MAD/t', st: 10, mn: 0, mx: 3000 },
   log1:      { l: 'Truck to Nkob', u: 'MAD/t', st: 5, mn: 0, mx: 1000 },
-  jig:       { l: 'Jigging', u: 'MAD/t', st: 5, mn: 0, mx: 1000 },
+  jig:       { l: 'Jigging cost', u: 'MAD/t', st: 5, mn: 0, mx: 1000 },
   rec:       { l: 'Recovery', u: '%', st: 0.01, mn: 0.2, mx: 0.95, pct: true },
   loss:      { l: 'Dust lost', u: '%', st: 0.005, mn: 0, mx: 0.3, pct: true },
   tail:      { l: 'Tailings value', u: 'USD/t', st: 1, mn: 0, mx: 300 },
@@ -38,9 +38,9 @@ const F = {
   port:      { l: 'Port fees', u: 'MAD/t', st: 5, mn: 0, mx: 1000 },
   sale:      { l: 'Sale price FOB', u: 'USD/t', st: 1, mn: 0, mx: 500 },
   fx:        { l: 'Exchange rate', u: 'MAD/USD', st: 0.1, mn: 5, mx: 15 },
-  feedMonth: { l: 'Rock per month', u: 't', st: 250, mn: 0, mx: 100000 },
+  feedMonth: { l: 'Tonnes per month', u: 't', st: 250, mn: 0, mx: 100000 },
 };
-const GROUPS = [['THE MINE', ['ore', 'log1', 'rec', 'loss']], ['NKOB TO THE BOAT', ['jig', 'log2', 'port', 'feedMonth']], ['PRICES', ['tail', 'sale', 'fx']]];
+const GROUPS = [['1 · THE MINE', ['ore', 'log1']], ['2 · JIGGING IN NKOB', ['rec', 'loss', 'jig', 'log2']], ['3 · PORT', ['port', 'sale', 'tail', 'fx', 'feedMonth']]];
 
 const card = { background: K.card, border: `1px solid ${K.cardBd}`, borderRadius: 16, padding: 16, display: 'flex', flexDirection: 'column', gap: 12 };
 const kick = { fontSize: 11, fontWeight: 600, letterSpacing: '0.08em', color: K.mute };
@@ -121,7 +121,7 @@ export default function App() {
               fob={fm.PT(avg.fob, false, avg.p.fx)} m={avg.margin} fx={avg.p.fx} fm={fm} avg />
           )}
           {mines.map((m) => { const c = compute(m.p); return (
-            <ListRow key={m.id} onClick={() => setOpen(m.id)} title={m.name} sub={`Rock ${m.p.ore} MAD · ${fm.pct(m.p.rec)} · sells ${m.p.sale} USD`}
+            <ListRow key={m.id} onClick={() => setOpen(m.id)} title={m.name} sub={`Barite ${m.p.ore} MAD · ${fm.pct(m.p.rec)} · sells ${m.p.sale} USD`}
               fob={fm.PT(c.fob, false, m.p.fx)} m={c.margin} fx={m.p.fx} fm={fm} hi={flash === m.id} />); })}
         </div>
       </div>
@@ -239,7 +239,7 @@ function Overview({ mine, avg, mines, p, r, fm, close, upd, rename, del, dup, to
   const edit = !avg;
   const setK = (k) => (v) => upd({ [k]: v });
   const L = Object.fromEntries(r.lines.map((l) => [l.k, l.v]));
-  const feedTx = (k) => `MAD per t rock × ${r.feed.toFixed(2)}`;
+  const feedTx = (k) => `MAD per t of barite × ${r.feed.toFixed(2)}`;
 
   const line = (k, label, sub, v, color) => (
     <div key={label} style={{ display: 'flex', flexDirection: 'column', gap: 6, padding: '10px 0', borderTop: `1px solid ${K.line}` }}>
@@ -303,13 +303,16 @@ function Overview({ mine, avg, mines, p, r, fm, close, upd, rename, del, dup, to
 
           <div style={{ ...card, padding: '6px 16px 4px', gap: 0 }}>
             <div style={{ ...kick, padding: '10px 0 6px', display: 'flex', justifyContent: 'space-between' }}><span>COSTS PER T CONCENTRATE</span>{edit && <span style={{ color: K.dim }}>tap − +</span>}</div>
-            {line('rec', 'Recovery', `% · ${r.feed.toFixed(2)} t rock per t concentrate`, fm.pct(p.rec))}
-            {line('ore', 'Rock', feedTx('ore'), fm.PT(L.ore, false, fx, false))}
+            <div style={{ ...kick, fontSize: 10, color: K.dim, padding: '14px 0 2px' }}>1 · THE MINE</div>
+            {line('ore', 'Barite price', feedTx('ore'), fm.PT(L.ore, false, fx, false))}
             {line('log1', 'Truck to Nkob', feedTx('log1'), fm.PT(L.log1, false, fx, false))}
-            {line('jig', 'Jigging', feedTx('jig'), fm.PT(L.jig, false, fx, false))}
+            <div style={{ ...kick, fontSize: 10, color: K.dim, padding: '14px 0 2px' }}>2 · JIGGING IN NKOB</div>
+            {line('rec', 'Recovery', `% · ${r.feed.toFixed(2)} t barite per t concentrate`, fm.pct(p.rec))}
+            {line('jig', 'Jigging cost', feedTx('jig'), fm.PT(L.jig, false, fx, false))}
             {line('tail', 'Tailings sold', `USD per t · ${r.tailT.toFixed(2)} t sold EXW`, fm.PT(-r.credit, false, fx, false), K.green)}
             {total('At Nkob (EXW)', fm.PT(exw, false, fx), null, 17)}
             {line('log2', 'Truck to ' + portN, 'MAD per t concentrate', fm.PT(L.log2, false, fx, false))}
+            <div style={{ ...kick, fontSize: 10, color: K.dim, padding: '14px 0 2px' }}>3 · PORT</div>
             {line('port', 'Port fees', 'MAD per t concentrate', fm.PT(L.port, false, fx, false))}
             {L.other ? line(null, 'Other costs', 'per t concentrate', fm.PT(L.other, false, fx, false)) : null}
             {total('FOB cost', fm.PT(r.fob, false, fx))}
@@ -376,7 +379,7 @@ function WhereRockGoes({ p }) {
   const parts = [['Concentrate', R, K.fg, 'exported'], ['Tailings', T, K.green, 'sold EXW Nkob'], ['Dust', L, K.dim, 'lost']];
   return (
     <div style={card}>
-      <div style={kick}>WHERE 100 T OF ROCK GOES</div>
+      <div style={kick}>WHERE 100 T OF BARITE GOES</div>
       <div style={{ display: 'flex', gap: 8 }}>
         {parts.map(([l, x, c, s]) => (
           <div key={l} style={{ flex: Math.max(0.16, x), background: K.sub, borderRadius: 10, padding: '10px', borderTop: `3px solid ${c}`, minWidth: 0 }}>
@@ -438,7 +441,7 @@ function ChartRock({ p, fm }) {
   return (
     <div style={card}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
-        <span style={kick}>MARGIN BY ROCK PRICE</span>
+        <span style={kick}>MARGIN BY BARITE PRICE</span>
         <span style={{ fontSize: 12, color: K.mute }}>MAD/t at the mine</span>
       </div>
       <LineChart xs={xs} ys={ys} cur={ci} xLab={(x) => x} aria="rock" />
@@ -474,8 +477,8 @@ function HowCard({ p, fm }) {
   const mono = { fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", fontSize: 12, lineHeight: 1.6, color: K.soft, background: K.sub, borderRadius: 8, padding: '10px 12px', overflowX: 'auto', whiteSpace: 'pre' };
   return (
     <div style={{ ...card, padding: '4px 16px 16px', gap: 0 }}>
-      <button onClick={() => setOpen(false)} style={{ ...kick, padding: '12px 0 6px', background: 'transparent', border: 0, textAlign: 'left', cursor: 'pointer', fontFamily: 'inherit', display: 'flex', justifyContent: 'space-between' }}><span>HOW IT'S CALCULATED · 100 T OF ROCK</span><span>HIDE</span></button>
-      {step(1, 'Buy 100 t of rock', `${n0(p.ore)} mine + ${n0(p.log1)} truck + ${n0(p.jig)} jigging = ${n0(perFeed)} MAD per t`, M(spent))}
+      <button onClick={() => setOpen(false)} style={{ ...kick, padding: '12px 0 6px', background: 'transparent', border: 0, textAlign: 'left', cursor: 'pointer', fontFamily: 'inherit', display: 'flex', justifyContent: 'space-between' }}><span>HOW IT'S CALCULATED · 100 T OF BARITE</span><span>HIDE</span></button>
+      {step(1, 'Buy 100 t of barite', `${n0(p.ore)} mine + ${n0(p.log1)} truck + ${n0(p.jig)} jigging = ${n0(perFeed)} MAD per t`, M(spent))}
       {step(2, 'The plant splits it', `${n0(conc)} t concentrate · ${n0(100 * Tq)} t tailings · ${n0(100 * Lo)} t dust`, '')}
       {step(3, 'Sell the tailings', `${n0(100 * Tq)} t × ${n0(p.tail)} USD (${n0(tailMAD)} MAD)`, '−' + M(back), K.green)}
       {step(4, 'Concentrate cost at Nkob', `(${M(spent)} − ${M(back)}) ÷ ${n0(conc)} t`, fm.PT(exw, false, p.fx))}
