@@ -229,7 +229,55 @@ function CostTab({ p, r, upd, isAll, mines, shared, setSel, PT, N, F, fT, pct, m
           <Row l="Cash needed for feed + haul + jig" v={F(p.feedMonth * (p.ore + p.log1 + p.jig))} />
         </div>
       )}
+      <HowCard {...{ p, r, isAll, PT, F, pct, usd }} />
     </>
+  );
+}
+
+function HowCard({ p, r, isAll, PT, F, pct, usd }) {
+  const R = p.rec, L = Math.max(0, p.loss), Tq = Math.max(0, 1 - R - L);
+  const perFeed = p.ore + p.log1 + p.jig, tailMAD = p.tail * p.fx;
+  const spent = 100 * perFeed, back = 100 * Tq * tailMAD, conc = 100 * R;
+  const exw = (spent - back) / conc, after = (p.log2 || 0) + (p.port || 0) + (p.other || 0);
+  const n0 = (x) => (Math.round(x * 10) / 10).toLocaleString('en-US');
+  const M = (mad) => F(mad);
+  const step = (i, t, d, v, c) => (
+    <div style={{ display: 'flex', gap: 12, padding: '10px 0', borderTop: `1px solid ${K.line}` }}>
+      <span style={{ width: 20, height: 20, borderRadius: 10, background: K.sub, border: `1px solid ${K.bd}`, fontSize: 11, fontWeight: 700, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{i}</span>
+      <span style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+        <span style={{ fontSize: 13, fontWeight: 600 }}>{t}</span>
+        <span style={{ fontSize: 12, color: K.mute, lineHeight: 1.45 }}>{d}</span>
+      </span>
+      <b style={{ fontSize: 13, color: c || K.fg, whiteSpace: 'nowrap', alignSelf: 'center' }}>{v}</b>
+    </div>);
+  const mono = { fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace", fontSize: 12, lineHeight: 1.6, color: K.soft, background: K.sub, borderRadius: 8, padding: '10px 12px', overflowX: 'auto', whiteSpace: 'pre' };
+  return (
+    <div style={{ ...card, padding: '4px 16px 16px', gap: 0 }}>
+      <div style={{ ...kick, padding: '12px 0 6px' }}>HOW IT'S CALCULATED · 100 T OF ROCK{isAll ? ' · AVERAGE' : ''}</div>
+      {step(1, 'Buy 100 t of rock', `${n0(p.ore)} mine + ${n0(p.log1)} haul + ${n0(p.jig)} jigging = ${n0(perFeed)} MAD per t`, M(spent))}
+      {step(2, 'The plant splits it', `${n0(conc)} t concentrate · ${n0(100 * Tq)} t tailings · ${n0(100 * L)} t lost`, '')}
+      {step(3, 'Sell the tailings', `${n0(100 * Tq)} t × ${p.tail} USD (${n0(tailMAD)} MAD)`, '−' + M(back), K.green)}
+      {step(4, 'Concentrate cost at Nkob', `(${M(spent)} − ${M(back)}) ÷ ${n0(conc)} t`, PT(exw))}
+      {step(5, 'Take it to the boat', `Nkob → ${p.port_name} ${n0(p.log2)} + port ${n0(p.port)}${p.other ? ' + other ' + n0(p.other) : ''}`, '+' + PT(after))}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', borderTop: `1px solid ${K.line}`, padding: '10px 0 12px' }}>
+        <span style={{ fontSize: 14, fontWeight: 700 }}>FOB cost</span>
+        <span style={{ fontFamily: G, fontSize: 20, fontWeight: 600 }}>{PT(exw + after)}</span>
+      </div>
+      <div style={{ ...kick, padding: '0 0 6px' }}>THE FORMULA</div>
+      <div style={mono}>{`FOB = ( Mine + Haul + Jig
+        − Tail% × Tail price )
+        ÷ Recovery
+      + Nkob→Port + Port fees
+
+Tail% = 1 − Recovery − Losses
+
+= ( ${n0(p.ore)} + ${n0(p.log1)} + ${n0(p.jig)}
+    − ${pct(Tq)} × ${n0(tailMAD)} )
+        ÷ ${pct(R)}
+      + ${n0(p.log2)} + ${n0(p.port)}${p.other ? ' + ' + n0(p.other) : ''}
+= ${n0(exw + after)} MAD/t`}</div>
+      {usd && <div style={{ fontSize: 11, color: K.mute, paddingTop: 6 }}>Formula in MAD · ÷ {p.fx} for USD</div>}
+    </div>
   );
 }
 
