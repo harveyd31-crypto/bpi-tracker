@@ -192,6 +192,29 @@ function CostTab({ p, r, upd, isAll, mines, shared, setSel, PT, N, F, fT, pct, m
         </div>
       </div>
 
+      <div style={card}>
+        <div style={kick}>COST BREAKDOWN · PER TONNE OF CONCENTRATE</div>
+        {r.lines.filter((l) => l.basis === 'feed').map((l) => (
+          <Row key={l.k} l={l.label} s={`${N(l.v / r.feed)}${isAll ? ' avg' : ''} × ${r.feed.toFixed(2)} t feed`} v={PT(l.v)} />
+        ))}
+        <Row l="Tailings sold" s={`${r.tailT.toFixed(2)} t × ${p.tail} USD EXW Nkob`} v={PT(-r.credit)} vc={K.green} />
+        <Row l="EXW Nkob · concentrate" s="after tailings credit" v={PT(r.lines.filter((l) => l.basis === 'feed').reduce((a, l) => a + l.v, 0) - r.credit)} bold top />
+        {r.lines.filter((l) => l.basis === 'conc').map((l) => (
+          <Row key={l.k} l={l.label} s="per t concentrate" v={PT(l.v)} />
+        ))}
+        <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: `1px solid ${K.line}`, paddingTop: 10, alignItems: 'baseline' }}>
+          <span style={{ fontSize: 14, fontWeight: 700 }}>FOB cost</span>
+          <span style={{ fontFamily: G, fontSize: 20, fontWeight: 600 }}>{PT(r.fob)}</span>
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13 }}>
+          <span style={{ color: K.soft }}>Sale FOB {p.port_name}</span><b>{PT(r.saleMAD)}</b>
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>
+          <span style={{ fontSize: 14, fontWeight: 700 }}>Margin</span>
+          <span style={{ fontFamily: G, fontSize: 20, fontWeight: 600, color: mc(r.margin) }}>{PT(r.margin, true)}</span>
+        </div>
+      </div>
+
       {isAll ? (
         <div style={{ ...card, padding: '4px 16px', gap: 0 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', padding: '12px 0 6px' }}>
