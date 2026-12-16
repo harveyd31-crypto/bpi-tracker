@@ -17,7 +17,7 @@ const BASE = { ...DEFAULTS };
 
 function initial() {
   const v3 = load(LS3, null);
-  if (v3 && v3.mines) return v3;
+  if (v3 && v3.mines) return { ...v3, calc: { ...BASE, ...v3.calc }, mines: v3.mines.map((m) => ({ ...m, p: { ...BASE, ...m.p } })) };
   const v2 = load('recovery-v2', null);
   if (v2 && v2.mines) {
     const shared = { ...v2.shared };
@@ -41,8 +41,9 @@ const F = {
   sale:      { l: 'Sale price FOB', u: 'USD/t', st: 1, mn: 0, mx: 500 },
   fx:        { l: 'Exchange rate', u: 'MAD/USD', st: 0.1, mn: 5, mx: 15 },
   feedMonth: { l: 'Tonnes per month', u: 't', st: 250, mn: 0, mx: 100000 },
+  sg:        { l: 'Density (S.G.)', u: 'g/cm³', st: 0.01, mn: 2, mx: 5 },
 };
-const GROUPS = [['1 · THE MINE', ['ore', 'log1']], ['2 · JIGGING IN NKOB', ['rec', 'loss', 'jig', 'log2']], ['3 · PORT', ['port', 'sale', 'tail', 'fx', 'feedMonth']]];
+const GROUPS = [['1 · THE MINE', ['ore', 'sg', 'log1']], ['2 · JIGGING IN NKOB', ['rec', 'loss', 'jig', 'log2']], ['3 · PORT', ['port', 'sale', 'tail', 'fx', 'feedMonth']]];
 
 const card = { background: K.card, border: `1px solid ${K.cardBd}`, borderRadius: 16, padding: 16, display: 'flex', flexDirection: 'column', gap: 12 };
 const kick = { fontSize: 11, fontWeight: 600, letterSpacing: '0.08em', color: K.mute };
@@ -69,7 +70,7 @@ export default function App() {
         if (minesRef.current.some((m) => !have.has(m.id))) return;
       }
       if (meta.fromCache && list.length === 0 && minesRef.current.length) { setSync('offline'); return; } // keep local list until the cloud answers
-      setSt((s) => ({ ...s, mines: list }));
+      setSt((s) => ({ ...s, mines: list.map((m) => ({ ...m, p: { ...BASE, ...m.p } })) }));
       setSync(meta.fromCache ? 'offline' : meta.pending ? 'saving' : 'synced');
     }, () => setSync('offline'));
   }, []);
@@ -323,7 +324,7 @@ function Overview({ mine, avg, mines, p, r, fm, close, upd, rename, del, dup, to
               <span style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <span style={kick}>MARGIN / T BARITE</span>
                 <span style={{ fontFamily: G, fontSize: 34, fontWeight: 600, lineHeight: 1, color: mcol(r.margin, fx) }}>{(r.margin > 0 ? '+' : r.margin < 0 ? '−' : '') + fm.N(Math.abs(r.margin * p.rec), fx)}</span>
-                <span style={{ fontSize: 12, color: K.mute }}>{fm.unit} bought · {fm.PT(r.margin, true, fx, false)} per t conc.</span>
+                <span style={{ fontSize: 12, color: K.mute }}>{fm.unit} of barite bought</span>
               </span>
             </div>
             {r.concMonth > 0 && (
@@ -341,6 +342,7 @@ function Overview({ mine, avg, mines, p, r, fm, close, upd, rename, del, dup, to
             <div style={{ ...kick, padding: '10px 0 6px', display: 'flex', justifyContent: 'space-between' }}><span>COSTS PER T CONCENTRATE</span>{edit && <span style={{ color: K.dim }}>tap − +</span>}</div>
             <div style={{ ...kick, fontSize: 10, color: K.dim, padding: '14px 0 2px' }}>1 · THE MINE</div>
             {line('ore', 'Barite price', feedTx('ore'), fm.PT(L.ore, false, fx, false))}
+            {line('sg', 'Density', 'S.G. of the barite bought', (+p.sg).toFixed(2))}
             {line('log1', 'Truck to Nkob', feedTx('log1'), fm.PT(L.log1, false, fx, false))}
             <div style={{ ...kick, fontSize: 10, color: K.dim, padding: '14px 0 2px' }}>2 · JIGGING IN NKOB</div>
             {line('rec', 'Recovery', `% · ${r.feed.toFixed(2)} t barite per t concentrate`, fm.pct(p.rec))}
@@ -353,8 +355,7 @@ function Overview({ mine, avg, mines, p, r, fm, close, upd, rename, del, dup, to
             {L.other ? line(null, 'Other costs', 'per t concentrate', fm.PT(L.other, false, fx, false)) : null}
             {total('FOB cost', fm.PT(r.fob, false, fx))}
             {line('sale', 'Sale price', `USD per t · × ${+(+fx).toFixed(2)} MAD`, fm.PT(r.saleMAD, false, fx, false))}
-            {total('Margin per t concentrate', fm.PT(r.margin, true, fx), mcol(r.margin, fx), 17)}
-            {total(`Margin per t barite · × ${fm.pct(p.rec)}`, fm.PT(r.margin * p.rec, true, fx), mcol(r.margin, fx))}
+            {total(`Margin per t barite · (sale − FOB) × ${fm.pct(p.rec)}`, fm.PT(r.margin * p.rec, true, fx), mcol(r.margin, fx))}
             {edit && <div style={{ display: 'flex', gap: 8, padding: '2px 0 14px', flexWrap: 'wrap' }}>
               <MiniEdit k="loss" p={p} set={setK('loss')} />
               <MiniEdit k="fx" p={p} set={setK('fx')} />
@@ -472,7 +473,7 @@ function LineChart({ xs, ys, xLab, cur, aria }) {
 function ChartRecovery({ p, r, fm }) {
   const xs = []; for (let x = 0.45; x <= 0.9001; x += 0.01) xs.push(+x.toFixed(2));
   const conv = (v) => (fm.usd ? v / p.fx : v);
-  const ys = xs.map((R) => conv(compute({ ...p, rec: R }).margin));
+  const ys = xs.map((R) => conv(compute({ ...p, rec: R }).margin * R));
   const ci = xs.reduce((b, x, i) => (Math.abs(x - p.rec) < Math.abs(xs[b] - p.rec) ? i : b), 0);
   const be = r.beRec;
   return (
@@ -482,7 +483,7 @@ function ChartRecovery({ p, r, fm }) {
         <span style={{ fontSize: 12, color: K.mute }}>break-even <b style={{ color: K.fg }}>{be == null || be >= 1 ? 'never' : be <= 0 ? 'any' : fm.pct(be)}</b></span>
       </div>
       <LineChart xs={xs} ys={ys} cur={ci} xLab={(x) => Math.round(x * 100) + '%'} aria="recov" />
-      <div style={{ fontSize: 12, color: K.mute }}>Each extra point of recovery: <b style={{ color: K.fg }}>{fm.PT(compute({ ...p, rec: p.rec + 0.01 }).margin - r.margin, true, p.fx)}</b></div>
+      <div style={{ fontSize: 12, color: K.mute }}>Each extra point of recovery: <b style={{ color: K.fg }}>{fm.PT(compute({ ...p, rec: p.rec + 0.01 }).margin * (p.rec + 0.01) - r.margin * p.rec, true, p.fx)} per t barite</b></div>
     </div>
   );
 }
@@ -490,7 +491,7 @@ function ChartRecovery({ p, r, fm }) {
 function ChartRock({ p, fm }) {
   const lo = Math.max(0, Math.round((p.ore - 150) / 10) * 10), xs = []; for (let x = lo; x <= lo + 300; x += 10) xs.push(x);
   const conv = (v) => (fm.usd ? v / p.fx : v);
-  const ys = xs.map((o) => conv(compute({ ...p, ore: o }).margin));
+  const ys = xs.map((o) => conv(compute({ ...p, ore: o }).margin * p.rec));
   const ci = xs.reduce((b, x, i) => (Math.abs(x - p.ore) < Math.abs(xs[b] - p.ore) ? i : b), 0);
   const be = maxOreFor(p, 0), t10 = maxOreFor(p, 10 * p.fx);
   return (

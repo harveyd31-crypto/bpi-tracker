@@ -14,6 +14,7 @@ export const DEFAULTS = {
   fx: 10,          // MAD per USD
   feedMonth: 3000, // t feed per month
   port_name: 'Agadir',
+  sg: 4.1,        // density of the barite bought (S.G.)
   target: 10,      // USD / t concentrate, margin we want
 };
 
