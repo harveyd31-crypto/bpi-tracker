@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULTS, compute, blendFull, maxOreFor } from './model.js';
 import { watchMines, putMine, dropMine } from './cloud.js';
+import { sharePdf, emailPdf, whatsappPdf, canShareFiles } from './pdf.js';
 
 const K = {
   bg: '#0B0D10', card: '#12161B', cardBd: '#1E242C', line: '#1A1F26', bd: '#262D36', sub: '#0F1317',
@@ -67,7 +68,7 @@ export default function App() {
         migrated = true; save('recovery-cloud-migrated', true);
         if (minesRef.current.some((m) => !have.has(m.id))) return;
       }
-      if (meta.fromCache && !migrated && list.length === 0) return; // keep local list until the cloud answers
+      if (meta.fromCache && list.length === 0 && minesRef.current.length) { setSync('offline'); return; } // keep local list until the cloud answers
       setSt((s) => ({ ...s, mines: list }));
       setSync(meta.fromCache ? 'offline' : meta.pending ? 'saving' : 'synced');
     }, () => setSync('offline'));
@@ -334,6 +335,7 @@ function Overview({ mine, avg, mines, p, r, fm, close, upd, rename, del, dup, to
             )}
             {changed && <button onClick={() => upd(snap)} style={{ ...btn2, flex: 'none', height: 36, color: K.amber, borderColor: '#4A3B1A' }}>Undo changes since opening</button>}
           </div>
+          {!avg && <ShareBar mine={mine} />}
 
           <div style={{ ...card, padding: '6px 16px 4px', gap: 0 }}>
             <div style={{ ...kick, padding: '10px 0 6px', display: 'flex', justifyContent: 'space-between' }}><span>COSTS PER T CONCENTRATE</span>{edit && <span style={{ color: K.dim }}>tap − +</span>}</div>
@@ -386,6 +388,24 @@ function Overview({ mine, avg, mines, p, r, fm, close, upd, rename, del, dup, to
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+function ShareBar({ mine }) {
+  const [busy, setBusy] = useState(null);
+  const run = (k, fn) => async () => { if (busy) return; setBusy(k); try { await fn(mine); } catch (e) { alert('Could not create the PDF: ' + e.message); } setBusy(null); };
+  const ico = { pdf: 'M6 2h9l5 5v15H6zM14 2v6h6', up: 'M12 15V3M7 8l5-5 5 5M5 13v8h14v-8' };
+  const I = ({ d }) => <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>;
+  const primary = { ...btn2, background: K.fg, color: K.bg, border: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, height: 46, fontSize: 14 };
+  if (canShareFiles()) return (
+    <button onClick={run('share', sharePdf)} style={primary}><I d={ico.up} />{busy ? 'Preparing PDF…' : 'Share PDF · WhatsApp, Email…'}</button>
+  );
+  return (
+    <div style={{ display: 'flex', gap: 8 }}>
+      <button onClick={run('dl', sharePdf)} style={{ ...primary, flex: 1.2 }}><I d={ico.pdf} />{busy === 'dl' ? '…' : 'PDF'}</button>
+      <button onClick={run('mail', emailPdf)} style={{ ...btn2, height: 46 }}>{busy === 'mail' ? '…' : 'Email'}</button>
+      <button onClick={run('wa', whatsappPdf)} style={{ ...btn2, height: 46 }}>{busy === 'wa' ? '…' : 'WhatsApp'}</button>
     </div>
   );
 }
