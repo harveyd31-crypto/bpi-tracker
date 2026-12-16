@@ -153,11 +153,11 @@ export default function App() {
           {mines.length === 0 && <div style={{ ...card, alignItems: 'center', color: K.mute, fontSize: 13, padding: 28 }}>Fill in the numbers above and tap Save.</div>}
           {avg && (
             <ListRow onClick={() => setOpen('avg')} title={`Average · ${mines.length} mines`} sub={`${fm.pct(avg.p.rec)} recovery · ${avg.inProfit}/${mines.length} in profit · by tonnes`}
-              fob={fm.PT(avg.fob, false, avg.p.fx)} m={avg.margin} fx={avg.p.fx} fm={fm} avg />
+              fob={fm.PT(avg.fob, false, avg.p.fx)} m={avg.margin} mf={avg.margin * avg.p.rec} fx={avg.p.fx} fm={fm} avg />
           )}
           {mines.map((m) => { const c = compute(m.p); return (
             <ListRow key={m.id} onClick={() => setOpen(m.id)} title={m.name} sub={`Barite ${m.p.ore} MAD · ${fm.pct(m.p.rec)} · sells ${m.p.sale} USD`}
-              fob={fm.PT(c.fob, false, m.p.fx)} m={c.margin} fx={m.p.fx} fm={fm} hi={flash === m.id} />); })}
+              fob={fm.PT(c.fob, false, m.p.fx)} m={c.margin} mf={c.margin * m.p.rec} fx={m.p.fx} fm={fm} hi={flash === m.id} />); })}
         </div>
       </div>
 
@@ -167,7 +167,7 @@ export default function App() {
           <div style={{ maxWidth: 520, margin: '0 auto', display: 'flex', alignItems: 'center', gap: 12 }}>
             <div style={{ flex: 1, display: 'flex', gap: 18, minWidth: 0 }}>
               <span style={{ display: 'flex', flexDirection: 'column' }}><span style={{ fontSize: 10, color: K.mute, fontWeight: 600, letterSpacing: '0.06em' }}>FOB COST</span><span style={{ fontFamily: G, fontSize: 20, fontWeight: 600, whiteSpace: 'nowrap' }}>{fm.PT(rc.fob, false, calc.fx)}</span></span>
-              <span style={{ display: 'flex', flexDirection: 'column' }}><span style={{ fontSize: 10, color: K.mute, fontWeight: 600, letterSpacing: '0.06em' }}>MARGIN</span><span style={{ fontFamily: G, fontSize: 20, fontWeight: 600, whiteSpace: 'nowrap', color: mcol(rc.margin, calc.fx) }}>{fm.PT(rc.margin, true, calc.fx, false)}</span></span>
+              <span style={{ display: 'flex', flexDirection: 'column' }}><span style={{ fontSize: 10, color: K.mute, fontWeight: 600, letterSpacing: '0.06em' }}>MARGIN / T BARITE</span><span style={{ fontFamily: G, fontSize: 20, fontWeight: 600, whiteSpace: 'nowrap', color: mcol(rc.margin, calc.fx) }}>{fm.PT(rc.margin * calc.rec, true, calc.fx)}</span></span>
             </div>
             <button onClick={saveCalc} style={{ height: 48, padding: '0 22px', borderRadius: 12, border: 0, background: K.fg, color: K.bg, fontFamily: 'inherit', fontSize: 15, fontWeight: 700, cursor: 'pointer', flexShrink: 0 }}>{editing ? 'Update' : 'Save'}</button>
           </div>
@@ -239,7 +239,7 @@ function Tile({ k, val, set }) {
   );
 }
 
-function ListRow({ onClick, title, sub, fob, m, fx, fm, avg, hi }) {
+function ListRow({ onClick, title, sub, fob, m, mf, fx, fm, avg, hi }) {
   return (
     <button onClick={onClick} style={{ ...card, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 12, padding: '14px 16px', color: K.fg, fontFamily: 'inherit', textAlign: 'left', cursor: 'pointer',
       border: `1px solid ${hi ? K.green : avg ? '#2A323C' : K.cardBd}`, background: avg ? '#151A20' : K.card, transition: 'border-color .4s' }}>
@@ -252,7 +252,7 @@ function ListRow({ onClick, title, sub, fob, m, fx, fm, avg, hi }) {
       </span>
       <span style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
         <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
-          <span style={{ fontFamily: G, fontSize: 17, fontWeight: 600, color: mcol(m, fx) }}>{fm.PT(m, true, fx)}</span>
+          <span style={{ fontFamily: G, fontSize: 17, fontWeight: 600, color: mcol(m, fx) }}>{fm.PT(mf, true, fx, false)} <span style={{ fontSize: 11, fontFamily: 'Inter', color: K.mute, fontWeight: 500 }}>/t barite</span></span>
           <span style={{ fontSize: 11, color: K.mute }}>FOB {fob}</span>
         </span>
         <span style={{ color: K.dim, fontSize: 18 }}>›</span>
@@ -321,9 +321,9 @@ function Overview({ mine, avg, mines, p, r, fm, close, upd, rename, del, dup, to
                 <span style={{ fontSize: 12, color: K.mute }}>{fm.unit} · {portN}</span>
               </span>
               <span style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                <span style={kick}>MARGIN</span>
-                <span style={{ fontFamily: G, fontSize: 34, fontWeight: 600, lineHeight: 1, color: mcol(r.margin, fx) }}>{(r.margin > 0 ? '+' : r.margin < 0 ? '−' : '') + fm.N(Math.abs(r.margin), fx)}</span>
-                <span style={{ fontSize: 12, color: K.mute }}>{fm.unit} · {fm.pct(r.marginPct)} of sale</span>
+                <span style={kick}>MARGIN / T BARITE</span>
+                <span style={{ fontFamily: G, fontSize: 34, fontWeight: 600, lineHeight: 1, color: mcol(r.margin, fx) }}>{(r.margin > 0 ? '+' : r.margin < 0 ? '−' : '') + fm.N(Math.abs(r.margin * p.rec), fx)}</span>
+                <span style={{ fontSize: 12, color: K.mute }}>{fm.unit} bought · {fm.PT(r.margin, true, fx, false)} per t conc.</span>
               </span>
             </div>
             {r.concMonth > 0 && (
@@ -353,7 +353,8 @@ function Overview({ mine, avg, mines, p, r, fm, close, upd, rename, del, dup, to
             {L.other ? line(null, 'Other costs', 'per t concentrate', fm.PT(L.other, false, fx, false)) : null}
             {total('FOB cost', fm.PT(r.fob, false, fx))}
             {line('sale', 'Sale price', `USD per t · × ${+(+fx).toFixed(2)} MAD`, fm.PT(r.saleMAD, false, fx, false))}
-            {total('Margin', fm.PT(r.margin, true, fx), mcol(r.margin, fx))}
+            {total('Margin per t concentrate', fm.PT(r.margin, true, fx), mcol(r.margin, fx), 17)}
+            {total(`Margin per t barite · × ${fm.pct(p.rec)}`, fm.PT(r.margin * p.rec, true, fx), mcol(r.margin, fx))}
             {edit && <div style={{ display: 'flex', gap: 8, padding: '2px 0 14px', flexWrap: 'wrap' }}>
               <MiniEdit k="loss" p={p} set={setK('loss')} />
               <MiniEdit k="fx" p={p} set={setK('fx')} />
@@ -364,10 +365,10 @@ function Overview({ mine, avg, mines, p, r, fm, close, upd, rename, del, dup, to
           {avg && (
             <div style={{ ...card, padding: '4px 16px', gap: 0 }}>
               <div style={{ ...kick, padding: '12px 0 6px' }}>MINES · BEST MARGIN FIRST</div>
-              {mines.map((m) => ({ m, c: compute(m.p) })).sort((a, b) => b.c.margin - a.c.margin).map(({ m, c }) => (
+              {mines.map((m) => ({ m, c: compute(m.p) })).sort((a, b) => b.c.margin * b.m.p.rec - a.c.margin * a.m.p.rec).map(({ m, c }) => (
                 <button key={m.id} onClick={() => openMine(m.id)} style={{ display: 'flex', justifyContent: 'space-between', gap: 10, padding: '11px 0', border: 0, borderTop: `1px solid ${K.line}`, background: 'transparent', color: K.fg, fontFamily: 'inherit', textAlign: 'left', cursor: 'pointer' }}>
                   <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}><span style={{ fontSize: 14, fontWeight: 700 }}>{m.name} <span style={{ color: K.dim, fontWeight: 400 }}>›</span></span><span style={{ fontSize: 11, color: K.mute }}>{fm.t(m.p.feedMonth)}/month · {fm.pct(m.p.rec)}</span></span>
-                  <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}><b style={{ color: mcol(c.margin, m.p.fx) }}>{fm.PT(c.margin, true, m.p.fx)}</b><span style={{ fontSize: 11, color: K.mute }}>FOB {fm.PT(c.fob, false, m.p.fx)}</span></span>
+                  <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}><b style={{ color: mcol(c.margin, m.p.fx) }}>{fm.PT(c.margin * m.p.rec, true, m.p.fx, false)} <span style={{ fontSize: 11, color: K.mute, fontWeight: 500 }}>/t barite</span></b><span style={{ fontSize: 11, color: K.mute }}>FOB {fm.PT(c.fob, false, m.p.fx)}</span></span>
                 </button>))}
             </div>
           )}

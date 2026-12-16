@@ -41,7 +41,7 @@ export async function buildPdf(mine) {
   const boxes = [
     ['FOB COST', `${n0(r.fob)} MAD/t`, `${n1(r.fob / fx)} USD/t`, INK],
     ['SALE PRICE', `${n0(r.saleMAD)} MAD/t`, `${n1(p.sale)} USD/t`, INK],
-    ['MARGIN', `${sg(r.margin, n0)} MAD/t`, `${sg(r.margin / fx, n1)} USD/t · ${pc(r.marginPct)}`, r.margin >= 5 * fx ? GREEN : r.margin >= 0 ? AMBER : RED],
+    ['MARGIN / T BARITE', `${sg(r.margin * p.rec, n0)} MAD/t`, `${sg(r.margin * p.rec / fx, n1)} USD · ${sg(r.margin, n0)} MAD per t conc.`, r.margin >= 5 * fx ? GREEN : r.margin >= 0 ? AMBER : RED],
   ];
   const bw = (W - 2 * M - 8) / 3;
   boxes.forEach(([l, a, b, c], i) => {
@@ -74,7 +74,7 @@ export async function buildPdf(mine) {
   };
   const total = (item, mad, color) => {
     doc.setDrawColor(...INK); doc.line(M, y - 4.4, W - M, y - 4.4);
-    row(item, '', mad, { bold: true, color, signed: item === 'Margin' });
+    row(item, '', mad, { bold: true, color, signed: item.startsWith('Margin') });
   };
 
   doc.setFontSize(10); doc.setFont('helvetica', 'bold'); doc.setTextColor(...INK); doc.text('Cost breakdown', M, y); y += 6;
@@ -94,7 +94,8 @@ export async function buildPdf(mine) {
   if (L.other) row('Other costs', `${n0(p.other)} MAD/t conc.`, L.other);
   total('FOB cost', r.fob);
   row('Sale price FOB', `${n1(p.sale)} USD/t`, r.saleMAD);
-  total('Margin', r.margin, r.margin >= 0 ? GREEN : RED);
+  total('Margin per t concentrate', r.margin, r.margin >= 0 ? GREEN : RED);
+  row('Margin per t barite', `x ${pc(p.rec)} recovery`, r.margin * p.rec, { bold: true, color: r.margin >= 0 ? GREEN : RED, signed: true });
   y += 2;
 
   // volumes + decisions, two columns
@@ -127,7 +128,7 @@ export async function buildPdf(mine) {
   doc.text('Estimate from the Recovery app · bpi-recovery.vercel.app · figures per tonne of concentrate unless stated', W / 2, 288, { align: 'center' });
 
   const file = `FOB ${mine.name || 'mine'} ${new Date().toISOString().slice(0, 10)}.pdf`.replace(/[\\/:*?"<>|]/g, '-');
-  return { blob: doc.output('blob'), file, summary: `${mine.name}: FOB cost ${n0(r.fob)} MAD/t (${n1(r.fob / fx)} USD), margin ${sg(r.margin, n0)} MAD/t at ${n1(p.sale)} USD FOB ${port}.` };
+  return { blob: doc.output('blob'), file, summary: `${mine.name}: margin ${sg(r.margin * p.rec, n0)} MAD per t of barite (${sg(r.margin, n0)} MAD per t of concentrate). FOB cost ${n0(r.fob)} MAD/t, sale ${n1(p.sale)} USD FOB ${port}.` };
 }
 
 // Share sheet with the PDF (WhatsApp, Mail…); falls back to download.
