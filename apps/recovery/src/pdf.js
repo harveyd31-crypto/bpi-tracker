@@ -10,7 +10,7 @@ const pc = (x) => (Math.round(x * 1000) / 10) + '%';
 
 async function logoData() {
   try {
-    const b = await (await fetch('/icon-192.png?v=3')).blob();
+    const b = await (await fetch('/icon-192.png?v=4')).blob();
     return await new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(b); });
   } catch { return null; }
 }
