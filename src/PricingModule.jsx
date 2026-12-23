@@ -10,9 +10,9 @@ const patchRec = (id, o) => _fs.setDoc(priceRef(id), { rec: { ...o, updatedAt: n
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 
 const STATUSES = [
-  { id: "pending", label: "Pending approval", short: "Pending", color: C.accent },
-  { id: "outside", label: "Sold outside", short: "Outside", color: C.red },
-  { id: "bpi", label: "Sold BPI", short: "BPI", color: C.green },
+  { id: "pending", label: "Pending approval", short: "Pending", color: "#FF9F0A" },
+  { id: "outside", label: "Sold outside", short: "Outside", color: "#FF453A" },
+  { id: "bpi", label: "Sold BPI", short: "BPI", color: "#30D158" },
 ];
 const stOf = id => STATUSES.find(s => s.id === id) || STATUSES[0];
 
@@ -100,7 +100,7 @@ async function readLabSheet(b64) {
 }
 
 // ─── Small UI bits ────────────────────────────────────────────────────────────
-const inputS = { background: "rgba(255,255,255,0.05)", border: `0.5px solid ${C.border}`, borderRadius: 10, padding: "9px 10px", color: C.t1, fontSize: 14, fontFamily: "inherit", width: "100%", outline: "none" };
+const inputS = { background: "rgba(255,255,255,0.05)", border: "0.5px solid rgba(255,255,255,0.10)", borderRadius: 10, padding: "9px 10px", color: "#ffffff", fontSize: 14, fontFamily: "inherit", width: "100%", outline: "none" };
 
 function StatusToggle({ value, onChange }) {
   return (
