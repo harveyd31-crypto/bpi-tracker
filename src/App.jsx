@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { initializeApp } from "firebase/app";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, deleteDoc, collection, query, orderBy, limit, onSnapshot, writeBatch } from "firebase/firestore";
 import InvoiceModule from "./InvoiceModule.jsx";
+import PricingModule from "./PricingModule.jsx";
 
 // ─── Firebase ─────────────────────────────────────────────────────────────────
 const firebaseConfig = {
@@ -1330,6 +1331,7 @@ export default function App() {
     {id:"sample",icon:"🧪",label:"Sample",color:C.accent},
     {id:"truck", icon:"🚛",label:"Truck",  color:C.green},
     {id:"invoice",icon:"🧾",label:"Invoice",color:C.purple},
+    {id:"price", icon:"💰",label:"Pricing",color:"#64D2FF"},
     {id:"log",   icon:"📋",label:"Log",    color:C.blue},
   ];
 
@@ -1383,14 +1385,14 @@ export default function App() {
                 <button key={tab.id} className="tap"
                   onClick={()=>setMode(mode===tab.id?null:tab.id)}
                   style={{
-                    flex:1,display:"flex",alignItems:"center",justifyContent:"center",gap:6,
-                    padding:"13px 8px",background:active?tab.color:"transparent",border:"none",borderRadius:14,
-                    color:active?"#000":C.t3,fontWeight:active?700:500,fontSize:13,
+                    flex:1,minWidth:0,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:3,
+                    padding:"9px 2px 8px",background:active?tab.color:"transparent",border:"none",borderRadius:14,
+                    color:active?"#000":C.t3,fontWeight:active?700:500,fontSize:11.5,
                     letterSpacing:active?"-0.01em":"0.01em",
                     transition:"all 0.22s cubic-bezier(0.34,1.56,0.64,1)",
                     boxShadow:active?`0 4px 16px ${tab.color}45`:"none",position:"relative",
                   }}>
-                  <span style={{fontSize:15}}>{tab.icon}</span>
+                  <span style={{fontSize:17,lineHeight:1}}>{tab.icon}</span>
                   <span>{tab.label}</span>
                   {tab.badge>0 && (
                     <div style={{
@@ -1412,13 +1414,14 @@ export default function App() {
           {mode==="sample" && <SampleModule notify={notify} addLog={addLog}/>}
           {mode==="truck"  && <TruckModule  notify={notify} addLog={addLog}/>}
           {mode==="invoice" && <InvoiceModule notify={notify}/>}
+          {mode==="price"  && <PricingModule notify={notify}/>}
           {mode==="log"    && <LogModule entries={log} onDelete={deleteLog} onResendAll={true} onUpdate={updateLog} onFixAll={fixAllSampleStatuses} hasMore={logMore} onLoadMore={()=>setLogLimit(n=>n+LOG_PAGE)}/>}
           {!mode && (
             <div style={{padding:"80px 24px",textAlign:"center",animation:"fadeUp 0.5s ease"}}>
               <img src="/bpi-logo.png" alt="Barite Processing International" style={{width:"min(240px,70vw)",height:"auto",display:"block",margin:"0 auto 28px"}}/>
               <div style={{fontSize:20,fontWeight:700,color:C.t1,letterSpacing:"-0.03em",marginBottom:8}}>BPI Tracker</div>
               <div style={{fontSize:14,color:C.t4,lineHeight:1.7,maxWidth:260,margin:"0 auto"}}>
-                Sample to register a ticket, Truck to log a transport,<br/>Invoice to scan a supplier invoice
+                Sample to register a ticket, Truck to log a transport,<br/>Invoice to scan a supplier invoice, Pricing for lab results
               </div>
             </div>
           )}
