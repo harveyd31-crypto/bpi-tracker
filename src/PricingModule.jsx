@@ -195,7 +195,7 @@ function Review({ rows, setRows, date, setDate, preview, existing, onCancel, onC
         {preview && <img src={preview} alt="" style={{ width: 54, height: 54, objectFit: "cover", borderRadius: 10, border: `0.5px solid ${C.border}` }} />}
         <div style={{ flex: 1 }}>
           <div style={{ fontSize: 15, fontWeight: 700 }}>{rows.length} samples read</div>
-          <div style={{ fontSize: 12, color: C.t3 }}>Check the names and S.G., then add them</div>
+          <div style={{ fontSize: 12, color: C.t3 }}>{rows.filter(dup).length ? `${rows.filter(dup).length} already in the list (unticked). ` : ""}Check the names and S.G., then add them</div>
         </div>
       </div>
       <label style={{ display: "flex", alignItems: "center", gap: 10 }}>
@@ -214,7 +214,7 @@ function Review({ rows, setRows, date, setDate, preview, existing, onCancel, onC
             <input value={r.tonnes ?? ""} inputMode="decimal" onChange={e => upd(i, "tonnes", e.target.value)} style={{ ...cell, textAlign: "right" }} />
             <input value={r.ref} onChange={e => upd(i, "ref", e.target.value.toUpperCase())} style={cell} />
             <input value={r.sg ?? ""} inputMode="decimal" onChange={e => upd(i, "sg", e.target.value)} style={{ ...cell, textAlign: "right", fontWeight: 700, color: sgColor(num(r.sg)) }} />
-            {dup(r) && !r.skip && <div style={{ gridColumn: "2 / -1", fontSize: 11, color: C.accent, marginTop: -2 }}>Already in the list, untick to skip</div>}
+            {dup(r) && <div style={{ gridColumn: "2 / -1", fontSize: 11, color: C.accent, marginTop: -2 }}>{r.skip ? "Already in the list" : "Already in the list, untick to skip"}</div>}
           </div>
         ))}
       </div>
