@@ -99,6 +99,47 @@ async function readLabSheet(b64) {
   })).filter(r => r.supplier || r.sg);
 }
 
+
+// ─── Excel export (shared through WhatsApp / email on phones) ────────────────
+async function exportExcel(rows, label) {
+  const XLSX = await import("xlsx");
+  const sorted = [...rows].sort((a, b) => b.date.localeCompare(a.date) || (a.order ?? 0) - (b.order ?? 0));
+  const head = ["Date", "Supplier", "Location", "Tonnes", "Sample code", "S.G.", "Price (MAD/t)", "Value (MAD)", "Status"];
+  const data = sorted.map(r => [
+    fmtDate(r.date), r.supplier || "", r.location || "", r.tonnes ?? "", r.ref || "", r.sg ?? "",
+    r.price ?? "", r.price != null && r.tonnes != null ? r.price * r.tonnes : "", stOf(r.status).label,
+  ]);
+  const ws = XLSX.utils.aoa_to_sheet([head, ...data]);
+  ws["!cols"] = [11, 24, 16, 9, 12, 7, 13, 14, 18].map(w => ({ wch: w }));
+  ws["!autofilter"] = { ref: `A1:I${data.length + 1}` };
+  for (let i = 2; i <= data.length + 1; i++) {
+    if (ws["F" + i]) ws["F" + i].z = "0.00";
+    ["D", "G", "H"].forEach(c => { if (ws[c + i] && ws[c + i].t === "n") ws[c + i].z = "#,##0"; });
+  }
+  // summary by status
+  const t = rs => rs.reduce((a, r) => a + (r.tonnes || 0), 0);
+  const avg = (rs, k) => { const w = rs.filter(r => r[k] != null && r.tonnes); const tt = t(w); return tt ? Math.round(w.reduce((a, r) => a + r[k] * r.tonnes, 0) / tt * 100) / 100 : ""; };
+  const sum = [["Status", "Samples", "Tonnes", "Avg S.G. (by tonnes)", "Avg price MAD/t (by tonnes)", "Value MAD"]];
+  [...STATUSES.map(s => [s.label, rows.filter(r => (r.status || "pending") === s.id)]), ["Total", rows]].forEach(([l, rs]) =>
+    sum.push([l, rs.length, t(rs), avg(rs, "sg"), avg(rs, "price"), rs.reduce((a, r) => a + (r.price != null && r.tonnes ? r.price * r.tonnes : 0), 0)]));
+  const ws2 = XLSX.utils.aoa_to_sheet(sum);
+  ws2["!cols"] = [18, 9, 10, 20, 26, 14].map(w => ({ wch: w }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Samples");
+  XLSX.utils.book_append_sheet(wb, ws2, "Summary");
+  const out = XLSX.write(wb, { bookType: "xlsx", type: "array" });
+  const name = `BPI barite pricing${label ? " - " + label : ""} ${new Date().toISOString().slice(0, 10)}.xlsx`;
+  const blob = new Blob([out], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  const file = new File([blob], name, { type: blob.type });
+  const text = `BPI barite pricing: ${rows.length} samples, ${fmtN(t(rows))} t.`;
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name.replace(".xlsx", ""), text }); return; }
+  } catch (e) { if (e && e.name === "AbortError") return; }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a"); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
 // ─── Small UI bits ────────────────────────────────────────────────────────────
 const inputS = { background: "rgba(255,255,255,0.05)", border: "0.5px solid rgba(255,255,255,0.10)", borderRadius: 10, padding: "9px 10px", color: "#ffffff", fontSize: 14, fontFamily: "inherit", width: "100%", outline: "none" };
 
@@ -237,6 +278,7 @@ export default function PricingModule({ notify }) {
   const [edit, setEdit] = useState(null);
   const [scan, setScan] = useState(null); // {state:'reading'|'review', rows, date, preview, file}
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const upRef = useRef(null), camRef = useRef(null);
 
   useEffect(() => {
@@ -342,6 +384,10 @@ export default function PricingModule({ notify }) {
       {/* filter + search */}
       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
         <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search supplier, location, code" className="field-input" style={{ ...inputS, flex: 1, borderRadius: 12 }} />
+        <button className="tapSm" disabled={!shown.length || exporting} onClick={async () => { setExporting(true); try { await exportExcel(shown, filter === "all" ? (q.trim() ? q.trim().toUpperCase() : "") : stOf(filter).label); } catch (e) { notify && notify("Excel export failed: " + e.message); } setExporting(false); }}
+          style={{ border: "none", background: "#30D158", color: "#000", borderRadius: 12, padding: "9px 12px", fontSize: 13, fontWeight: 700, whiteSpace: "nowrap", opacity: shown.length ? 1 : 0.4, fontFamily: "inherit" }}>
+          {exporting ? "…" : `⬇ Excel${shown.length !== list.length ? ` (${shown.length})` : ""}`}
+        </button>
         {filter !== "all" && <button className="tapSm" onClick={() => setFilter("all")} style={{ border: `0.5px solid ${C.border}`, background: "transparent", color: C.t2, borderRadius: 12, padding: "9px 12px", fontSize: 13, fontWeight: 600, whiteSpace: "nowrap" }}>Show all ✕</button>}
       </div>
       {unpriced > 0 && filter === "all" && <div style={{ fontSize: 12, color: C.accent, padding: "0 4px" }}>{unpriced} pending sample{unpriced === 1 ? "" : "s"} still without a price</div>}
