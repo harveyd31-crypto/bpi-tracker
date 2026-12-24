@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from "react";
+import { Icon, IL } from "./Icons.jsx";
 import { C, Card, Spinner, uploadPhoto, API_KEY, OCR_MODEL, _fs } from "./App.jsx";
 
 // ─── Storage ──────────────────────────────────────────────────────────────────
@@ -29,33 +30,6 @@ const toISO = s => {
 };
 const num = v => { const n = parseFloat(String(v ?? "").replace(",", ".").replace(/[^\d.\-]/g, "")); return isFinite(n) ? n : null; };
 const fmtN = (n, d = 0) => n == null ? "—" : n.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
-
-// ─── Lab results already received (loaded once into the shared database) ─────
-const SEED = [
-  ["2026-12-14", [["ADDI HASSOU 3", "TAOUS", 400, "A14", 3.99], ["ADDI HASSOU 5", "TAOUS", 60, "A15", 3.97], ["ADDI HASSOU 6", "TAOUS", 60, "A16", 3.84]]],
-  ["2026-12-15", [["ADDI HASSOU 1", "TAOUS", 100, "A1", 3.92], ["ALI OUHAMOU 1", "AKOURBIB", 100, "A2", 3.96], ["RACHID", "IZILF", 200, "A3", 3.42],
-    ["YOUSSEF", "CHIBRASE", 150, "A4", 4.11], ["ADDI HASSOU 7", "TAOUS", 300, "A5", 3.86], ["ADDI HASSOU 4", "TAOUS", 50, "A6", 4.12],
-    ["IDRI YOUSSEF 2", "CHIBRASS", 60, "A7", 4.29], ["EL BOURKI 2", "TAOUS", 50, "A8", 3.86], ["ADDI HASSOU 2", "TAOUS", 100, "A9", 3.89],
-    ["BARAHA 2", "CHIBRASS", 150, "A11", 3.91], ["BARAHA", "CHIBRASE", 200, "A12", 4.24], ["EL BOURK 1", "TAOUS", 50, "A13", 3.77],
-    ["BOUYAKBAN 2", "OUM LAMDAGE", 50, "A14", 3.92]]],
-  ["2026-12-17", [["AKOURBIB", "DJEEG", 60, "A2", 4.00], ["AKOURBIB", "DJEEG", 80, "A3", 4.08], ["BOUYAKBAN 3", "CHIBRASE", 150, "A11", 3.92]]],
-  ["2026-12-19", [["OUTALHOUT 3", "TAOUS", 100, "A1", 3.73], ["LAMROURI 2", "TAOUS", 50, "A2", 3.75], ["ADDI HASSOU", "TAOUS", 100, "A3", 4.23],
-    ["OUTALHOUT 2", "TAOUS", 200, "A4", 3.57], ["TAJAANITE CHIBRASE", "", 100, "A5", 3.89], ["LAMROURI 2", "TAOUS", 120, "A6", 3.66],
-    ["OUTALHOUT 1", "TAOUS", 60, "A7", 3.99], ["BARAHA CHIB RAS", "", 100, "A8", 4.19]]],
-];
-async function seedOnce() {
-  try {
-    const flag = _fs.doc(_fs._db, "bpi", "price-seeded-v1");
-    if ((await _fs.getDoc(flag)).exists()) return;
-    const b = _fs.writeBatch(_fs._db);
-    SEED.forEach(([date, rows]) => rows.forEach(([supplier, location, tonnes, ref, sg], i) => {
-      const id = `seed-${date}-${ref}-${i}`;
-      b.set(priceRef(id), { _priceTs: Date.parse(date) + i, rec: { id, date, order: i, supplier, location, tonnes, ref, sg, price: null, status: "pending", createdAt: new Date().toISOString() } });
-    }));
-    b.set(flag, { at: Date.now() });
-    await b.commit();
-  } catch (e) { console.warn("pricing seed:", e.message); }
-}
 
 // ─── Lab sheet reading (Claude) ───────────────────────────────────────────────
 async function shrink(file, max = 2000, q = 0.85) {
@@ -161,8 +135,11 @@ function StatusToggle({ value, onChange }) {
 
 function PriceInput({ value, onSave }) {
   const [v, setV] = useState(value ?? "");
-  useEffect(() => { setV(value ?? ""); }, [value]);
-  const commit = () => { const n = num(v); if (n !== (value ?? null)) onSave(n); };
+  useEffect(() => { setV(cur => (num(cur) === (value ?? null) ? cur : value ?? "")); }, [value]);
+  const commit = () => { clearTimeout(timer.current); const n = num(v); if (n !== (value ?? null)) onSave(n); };
+  // also saves by itself one second after the last key, in case the app is closed right after typing
+  const timer = useRef(null);
+  useEffect(() => { if (num(v) !== (value ?? null)) timer.current = setTimeout(commit, 1000); return () => clearTimeout(timer.current); }, [v]);
   return (
     <div style={{ position: "relative", width: 128, flexShrink: 0 }}>
       <input className="field-input" inputMode="decimal" value={v} placeholder="Price" onChange={e => setV(e.target.value)} onBlur={commit}
@@ -282,13 +259,8 @@ export default function PricingModule({ notify }) {
   const upRef = useRef(null), camRef = useRef(null);
 
   useEffect(() => {
-    let unsub = () => {}, alive = true;
-    seedOnce().finally(() => {
-      if (!alive) return;
-      const qy = _fs.query(_fs.collection(_fs._db, "bpi"), _fs.orderBy("_priceTs", "desc"));
-      unsub = _fs.onSnapshot(qy, snap => { setList(snap.docs.map(d => d.data().rec).filter(r => r && r.id)); setLoaded(true); }, () => setLoaded(true));
-    });
-    return () => { alive = false; unsub(); };
+    const qy = _fs.query(_fs.collection(_fs._db, "bpi"), _fs.orderBy("_priceTs", "desc"));
+    return _fs.onSnapshot(qy, snap => { setList(snap.docs.map(d => d.data().rec).filter(r => r && r.id)); setLoaded(true); }, () => setLoaded(true));
   }, []);
 
   const patch = (id, o) => { setList(l => l.map(r => (r.id === id ? { ...r, ...o } : r))); patchRec(id, o).catch(() => notify && notify("Saved offline, will sync")); };
@@ -318,7 +290,7 @@ export default function PricingModule({ notify }) {
     setList(l => [...recs, ...l]);
     await Promise.all(recs.map(r => putRec(r).catch(() => {})));
     setBusy(false); setScan(null); setFilter("pending");
-    notify && notify(`${recs.length} samples added`);
+    notify && notify(`${recs.length} sample${recs.length === 1 ? "" : "s"} added`);
   }
 
   // filters + summary
@@ -349,9 +321,9 @@ export default function PricingModule({ notify }) {
       {!scan && (
         <div style={{ display: "flex", gap: 8 }}>
           <button className="tap" onClick={() => upRef.current.click()} style={{ flex: 2, padding: "15px 12px", borderRadius: 16, border: "none", background: C.accent, color: "#000", fontWeight: 700, fontSize: 15, display: "flex", alignItems: "center", justifyContent: "center", gap: 8 }}>
-            <span style={{ fontSize: 17 }}>🧪</span> Upload lab results
+            <Icon name="flask" size={19} /> Upload lab results
           </button>
-          <button className="tap" onClick={() => camRef.current.click()} style={{ flex: 1, padding: "15px 12px", borderRadius: 16, border: `0.5px solid ${C.border}`, background: "rgba(255,255,255,0.05)", color: C.t1, fontWeight: 600, fontSize: 14 }}>📷 Photo</button>
+          <button className="tap" onClick={() => camRef.current.click()} style={{ flex: 1, padding: "15px 12px", borderRadius: 16, border: `0.5px solid ${C.border}`, background: "rgba(255,255,255,0.05)", color: C.t1, fontWeight: 600, fontSize: 14 }}><IL i="camera" size={18} gap={8}>Photo</IL></button>
         </div>
       )}
       {scan?.state === "reading" && (
@@ -386,9 +358,9 @@ export default function PricingModule({ notify }) {
         <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search supplier, location, code" className="field-input" style={{ ...inputS, flex: 1, borderRadius: 12 }} />
         <button className="tapSm" disabled={!shown.length || exporting} onClick={async () => { setExporting(true); try { await exportExcel(shown, filter === "all" ? (q.trim() ? q.trim().toUpperCase() : "") : stOf(filter).label); } catch (e) { notify && notify("Excel export failed: " + e.message); } setExporting(false); }}
           style={{ border: "none", background: "#30D158", color: "#000", borderRadius: 12, padding: "9px 12px", fontSize: 13, fontWeight: 700, whiteSpace: "nowrap", opacity: shown.length ? 1 : 0.4, fontFamily: "inherit" }}>
-          {exporting ? "…" : `⬇ Excel${shown.length !== list.length ? ` (${shown.length})` : ""}`}
+          {exporting ? "…" : <IL i="download" size={15} gap={5} width={2.3}>{`Excel${shown.length !== list.length ? ` (${shown.length})` : ""}`}</IL>}
         </button>
-        {filter !== "all" && <button className="tapSm" onClick={() => setFilter("all")} style={{ border: `0.5px solid ${C.border}`, background: "transparent", color: C.t2, borderRadius: 12, padding: "9px 12px", fontSize: 13, fontWeight: 600, whiteSpace: "nowrap" }}>Show all ✕</button>}
+        {filter !== "all" && <button className="tapSm" onClick={() => setFilter("all")} style={{ border: `0.5px solid ${C.border}`, background: "transparent", color: C.t2, borderRadius: 12, padding: "9px 12px", fontSize: 13, fontWeight: 600, whiteSpace: "nowrap" }}><IL i="close" size={12} gap={5} width={2.3}>Clear</IL></button>}
       </div>
       {unpriced > 0 && filter === "all" && <div style={{ fontSize: 12, color: C.accent, padding: "0 4px" }}>{unpriced} pending sample{unpriced === 1 ? "" : "s"} still without a price</div>}
 
@@ -402,7 +374,7 @@ export default function PricingModule({ notify }) {
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", padding: "12px 14px 10px" }}>
               <span style={{ fontSize: 13, fontWeight: 700, color: C.t1 }}>Lab · {fmtDate(date)}</span>
               <span style={{ fontSize: 12, color: C.t3 }}>{rs.length} samples · {fmtN(t)} t
-                {rs[0]?.photo && <a href={rs[0].photo} target="_blank" rel="noreferrer" style={{ color: C.blue, marginLeft: 8, textDecoration: "none" }}>sheet ↗</a>}</span>
+                {rs[0]?.photo && <a href={rs[0].photo} target="_blank" rel="noreferrer" style={{ color: C.blue, marginLeft: 8, textDecoration: "none" }}><IL i="external" size={11} gap={2}>sheet</IL></a>}</span>
             </div>
             {rs.map(r => <SampleRow key={r.id} r={r} onPatch={o => patch(r.id, o)} onEdit={() => setEdit(r)} />)}
           </Card>
