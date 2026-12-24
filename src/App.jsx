@@ -224,7 +224,6 @@ function Card({children,style,accent,tap,onClick}) {
   return (
     <div className={tap?"tap":""} onClick={onClick} style={{
       background:"linear-gradient(145deg,rgba(255,255,255,0.052),rgba(255,255,255,0.025))",
-      backdropFilter:"blur(20px)",WebkitBackdropFilter:"blur(20px)",
       border:`0.5px solid ${accent?`${accent}30`:C.border}`,
       borderRadius:22,overflow:"hidden",
       boxShadow:accent?`0 0 0 0.5px ${accent}12 inset,0 8px 32px rgba(0,0,0,0.5)`:"0 4px 24px rgba(0,0,0,0.35)",
@@ -929,6 +928,7 @@ async function downloadSlip(url, filename) {
 
 function LogModule({entries, loaded, onDelete, onUpdate, hasMore, onLoadMore}) {
   const [expanded,setExpanded] = useState({});
+  const [shown,setShown] = useState(40); // draw the list in steps, long lists are heavy on phones
   const [confirming,setConfirming] = useState(null);
   const [editing,setEditing] = useState(null); // {id, ticket, type}
   const [editForm,setEditForm] = useState({});
@@ -969,12 +969,12 @@ function LogModule({entries, loaded, onDelete, onUpdate, hasMore, onLoadMore}) {
           Newest first
         </div>
       </div>
-      {entries.map((entry,idx)=>{
+      {entries.slice(0,shown).map((entry,idx)=>{
         const isTruck=entry.type==="truck",color=isTruck?C.green:C.accent;
         const last=entry.stageHistory?.[entry.stageHistory.length-1];
         const et=entry.ticket||{},open=expanded[entry.id];
         return (
-          <Card key={entry.id} style={{marginBottom:9,overflow:"hidden",animation:`fadeUp 0.3s ease ${Math.min(idx,6)*0.04}s both`}}>
+          <Card key={entry.id} style={{marginBottom:9,overflow:"hidden",...(idx<8?{animation:`fadeUp 0.3s ease ${idx*0.04}s both`}:{})}}>
             <div className="tap" onClick={()=>toggle(entry.id)} style={{padding:"12px 14px",cursor:"pointer"}}>
               <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:4}}>
                 <div style={{display:"flex",alignItems:"center",gap:7}}>
@@ -1084,8 +1084,8 @@ function LogModule({entries, loaded, onDelete, onUpdate, hasMore, onLoadMore}) {
           </Card>
         );
       })}
-      {hasMore && (
-        <button onClick={onLoadMore} style={{width:"100%",background:"rgba(255,255,255,0.04)",border:`0.5px solid ${C.border}`,borderRadius:14,padding:"14px",color:C.t2,fontSize:13,fontWeight:600,marginTop:4}}>Load older entries</button>
+      {(hasMore || entries.length>shown) && (
+        <button onClick={()=>{if(entries.length<=shown+40&&hasMore)onLoadMore();setShown(n=>n+40);}} style={{width:"100%",background:"rgba(255,255,255,0.04)",border:`0.5px solid ${C.border}`,borderRadius:14,padding:"14px",color:C.t2,fontSize:13,fontWeight:600,marginTop:4}}>Show older entries</button>
       )}
       {editing && (
         <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.85)",zIndex:1000,display:"flex",alignItems:"flex-end"}}>
