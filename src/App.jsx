@@ -3,6 +3,7 @@ import { initializeApp } from "firebase/app";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, setDoc, deleteDoc, collection, query, orderBy, limit, onSnapshot, writeBatch } from "firebase/firestore";
 import InvoiceModule from "./InvoiceModule.jsx";
 import PricingModule from "./PricingModule.jsx";
+import { Icon, IL } from "./Icons.jsx";
 
 // ─── Firebase ─────────────────────────────────────────────────────────────────
 const firebaseConfig = {
@@ -152,7 +153,6 @@ async function fileToB64(file) {
 const SAMPLE_KEY = "bpi-sample-active-v4";
 const TRUCK_KEY  = "bpi-truck-active-v4";
 const LOG_KEY    = "bpi-log-v4";
-const POLL_MS    = 3000;
 
 const SAMPLE_STAGES = [
   { id:"collected", label:"Collected", sub:"Ticket scanned at mine", color:"#FF9F0A" },
@@ -224,7 +224,6 @@ function Card({children,style,accent,tap,onClick}) {
   return (
     <div className={tap?"tap":""} onClick={onClick} style={{
       background:"linear-gradient(145deg,rgba(255,255,255,0.052),rgba(255,255,255,0.025))",
-      backdropFilter:"blur(20px)",WebkitBackdropFilter:"blur(20px)",
       border:`0.5px solid ${accent?`${accent}30`:C.border}`,
       borderRadius:22,overflow:"hidden",
       boxShadow:accent?`0 0 0 0.5px ${accent}12 inset,0 8px 32px rgba(0,0,0,0.5)`:"0 4px 24px rgba(0,0,0,0.35)",
@@ -256,16 +255,16 @@ function Field({label,value,onChange,placeholder,readOnly,highlight,big}) {
 function Toast({msg,onClose}) {
   if(!msg) return null;
   return (
-    <div style={{position:"fixed",bottom:108,left:14,right:14,zIndex:9999,animation:"fadeUp 0.35s cubic-bezier(0.34,1.56,0.64,1)"}}>
+    <div style={{position:"fixed",bottom:"calc(env(safe-area-inset-bottom) + 20px)",left:14,right:14,maxWidth:612,margin:"0 auto",zIndex:9999,animation:"fadeUp 0.35s cubic-bezier(0.34,1.56,0.64,1)"}}>
       <div style={{
         background:"rgba(28,28,30,0.96)",backdropFilter:"blur(40px)",WebkitBackdropFilter:"blur(40px)",
         border:"0.5px solid rgba(255,255,255,0.14)",borderRadius:18,
         padding:"13px 16px",display:"flex",alignItems:"center",gap:12,
         boxShadow:"0 16px 48px rgba(0,0,0,0.7)",
       }}>
-        <div style={{width:32,height:32,borderRadius:10,background:`${C.accent}18`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:16,flexShrink:0}}>◈</div>
+        <div style={{width:32,height:32,borderRadius:10,background:`${C.accent}18`,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}><Icon name="info" size={17} color={C.accent}/></div>
         <span style={{flex:1,color:C.t1,fontSize:13,lineHeight:1.4}}>{msg}</span>
-        <button onClick={onClose} style={{background:"rgba(255,255,255,0.07)",border:"none",borderRadius:7,color:C.t3,width:26,height:26,display:"flex",alignItems:"center",justifyContent:"center",fontSize:15,padding:0,flexShrink:0}}>×</button>
+        <button onClick={onClose} style={{background:"rgba(255,255,255,0.07)",border:"none",borderRadius:7,color:C.t3,width:26,height:26,display:"flex",alignItems:"center",justifyContent:"center",padding:0,flexShrink:0}} aria-label="Close"><Icon name="close" size={13}/></button>
       </div>
     </div>
   );
@@ -278,10 +277,10 @@ function MapEmbed({lat,lng}) {
   return (
     <div style={{marginTop:10,borderRadius:14,overflow:"hidden",border:`0.5px solid ${C.border}`}}>
       <div onClick={()=>setOpen(o=>!o)} style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"11px 14px",cursor:"pointer",background:"rgba(255,255,255,0.03)"}}>
-        <span style={{fontSize:13,color:C.accent,fontWeight:500}}>📍 {fmtCoords(lat,lng)}</span>
+        <span style={{fontSize:13,color:C.accent,fontWeight:500}}><IL i="pin" size={14} gap={6}>{fmtCoords(lat,lng)}</IL></span>
         <div style={{display:"flex",gap:10,alignItems:"center"}}>
-          <a href={`https://maps.apple.com/?ll=${lat},${lng}&z=15`} target="_blank" rel="noreferrer" onClick={e=>e.stopPropagation()} style={{fontSize:12,color:C.blue,textDecoration:"none",fontWeight:600}}>Open ↗</a>
-          <span style={{color:C.t4,fontSize:12,transition:"transform 0.2s",display:"inline-block",transform:open?"rotate(180deg)":"none"}}>▼</span>
+          <a href={`https://maps.apple.com/?ll=${lat},${lng}&z=15`} target="_blank" rel="noreferrer" onClick={e=>e.stopPropagation()} style={{fontSize:12,color:C.blue,textDecoration:"none",fontWeight:600}}><IL i="external" size={12} gap={3}>Open</IL></a>
+          <Icon name="down" size={16} color={C.t4} style={{transition:"transform 0.2s",transform:open?"rotate(180deg)":"none"}}/>
         </div>
       </div>
       {open && <div style={{height:170}}><iframe src={url} style={{width:"100%",height:"100%",border:"none",filter:"invert(88%) hue-rotate(180deg) saturate(0.5)"}} title="map" loading="lazy"/></div>}
@@ -310,7 +309,8 @@ function ScanPanel({context,onScanned,existingData={},onManual}) {
   const fields = context==="sample"?SF:TF;
   const wF = ["poidsBrut","poidsTare","poidsNet"];
 
-  function reset(){setState("idle");setPreview(null);setExtracted(null);setEdited({});setGeo(null);setGeoMsg("");setSaving(false);setExtraPhotos([]);}
+  const runRef=useRef(0);
+  function reset(){runRef.current++;setState("idle");setPreview(null);setExtracted(null);setEdited({});setGeo(null);setGeoMsg("");setSaving(false);setExtraPhotos([]);}
 
   function captureGps(){
     if(!navigator.geolocation){setGeoMsg("GPS unavailable");return;}
@@ -327,16 +327,21 @@ function ScanPanel({context,onScanned,existingData={},onManual}) {
     const reader=new FileReader(); reader.onload=e=>setPreview(e.target.result); reader.readAsDataURL(file);
     setState("scanning"); setMsg("Reading ticket…");
     captureGps();
+    const run=++runRef.current; // a newer scan or a cancel makes this one stale
     const folder=context==="sample"?"sample-tickets":"truck-tickets";
     const photoP=uploadPhoto(file,folder).catch(()=>null);
     try {
-      const b64=await fileToB64(file);
-      const result=await claudeScan(b64,file.type,context);
+      const small=await shrinkForUpload(file);
+      const b64=await fileToB64(small);
+      const result=await claudeScan(b64,small.type,context);
       const photoUrl=await photoP;
+      if(run!==runRef.current) return;
       setExtracted(result);
       setEdited({...existingData,...result,...(photoUrl?{_photoUrl:photoUrl}:{})});
       setState("done"); setMsg("Ticket read — verify fields");
     } catch(err) {
+      if(run!==runRef.current) return;
+      photoP.then(url=>{if(url&&run===runRef.current)setEdited(p=>({...p,_photoUrl:url}));});
       setState("error");
       setMsg(!API_KEY?"API key not configured — fill manually":"Scan failed: "+err.message);
       setEdited({...existingData});
@@ -379,8 +384,8 @@ function ScanPanel({context,onScanned,existingData={},onManual}) {
 
   return (
     <div style={{animation:"fadeUp 0.3s ease"}}>
-      <input ref={camRef} type="file" accept="image/*" capture="environment" onChange={e=>{reset();setTimeout(()=>handle(e.target.files[0]),50);}} style={{display:"none"}}/>
-      <input ref={upRef}  type="file" accept="image/*" onChange={e=>{reset();setTimeout(()=>handle(e.target.files[0]),50);}} style={{display:"none"}}/>
+      <input ref={camRef} type="file" accept="image/*" capture="environment" onChange={e=>{const f=e.target.files[0];e.target.value="";if(!f)return;reset();setTimeout(()=>handle(f),50);}} style={{display:"none"}}/>
+      <input ref={upRef}  type="file" accept="image/*" onChange={e=>{const f=e.target.files[0];e.target.value="";if(!f)return;reset();setTimeout(()=>handle(f),50);}} style={{display:"none"}}/>
       <input ref={extraCamRef} type="file" accept="image/*" capture="environment" onChange={e=>{if(e.target.files[0])handleExtraPhoto(e.target.files[0]);e.target.value="";}} style={{display:"none"}}/>
       <input ref={extraUpRef}  type="file" accept="image/*" onChange={e=>{if(e.target.files[0])handleExtraPhoto(e.target.files[0]);e.target.value="";}} style={{display:"none"}}/>
 
@@ -391,12 +396,12 @@ function ScanPanel({context,onScanned,existingData={},onManual}) {
           padding:"17px 14px",color:"#000",fontWeight:700,fontSize:15,
           display:"flex",alignItems:"center",justifyContent:"center",gap:8,
           boxShadow:`0 6px 20px ${C.accent}45`,transition:"all 0.2s",letterSpacing:"-0.01em",
-        }}>📷 Camera</button>
+        }}><Icon name="camera" size={19}/>Camera</button>
         <button className="tap" onClick={()=>{reset();upRef.current?.click();}} style={{
           background:"rgba(255,255,255,0.06)",border:`0.5px solid ${C.borderStrong}`,
           borderRadius:16,padding:"17px 14px",color:C.t1,fontWeight:600,fontSize:15,
           display:"flex",alignItems:"center",justifyContent:"center",gap:8,transition:"all 0.2s",
-        }}>🖼 Upload</button>
+        }}><Icon name="image" size={19}/>Upload</button>
       </div>
 
       {/* Preview */}
@@ -404,7 +409,7 @@ function ScanPanel({context,onScanned,existingData={},onManual}) {
         <div style={{marginBottom:14,borderRadius:16,overflow:"hidden",position:"relative",animation:"scaleIn 0.22s ease"}}>
           <img src={preview} alt="ticket" style={{width:"100%",maxHeight:190,objectFit:"cover",display:"block"}}/>
           <div style={{position:"absolute",inset:0,background:"linear-gradient(to top,rgba(0,0,0,0.5),transparent)"}}/>
-          <button onClick={reset} style={{position:"absolute",top:10,right:10,background:"rgba(0,0,0,0.65)",backdropFilter:"blur(8px)",border:"none",borderRadius:"50%",color:C.t1,width:30,height:30,display:"flex",alignItems:"center",justifyContent:"center",fontSize:15}}>×</button>
+          <button onClick={reset} style={{position:"absolute",top:10,right:10,background:"rgba(0,0,0,0.65)",backdropFilter:"blur(8px)",border:"none",borderRadius:"50%",color:C.t1,width:30,height:30,display:"flex",alignItems:"center",justifyContent:"center"}} aria-label="Remove photo"><Icon name="close" size={14}/></button>
         </div>
       )}
 
@@ -420,7 +425,7 @@ function ScanPanel({context,onScanned,existingData={},onManual}) {
       )}
       {state==="error" && (
         <Card accent={C.red} style={{padding:"14px 18px",marginBottom:12}}>
-          <div style={{fontSize:13,color:C.red,fontWeight:600,marginBottom:2}}>⚠ Scan Failed</div>
+          <div style={{fontSize:13,color:C.red,fontWeight:600,marginBottom:2}}><IL i="alert" size={14} gap={6}>Scan failed</IL></div>
           <div style={{fontSize:12,color:C.t2}}>{msg}</div>
         </Card>
       )}
@@ -428,7 +433,7 @@ function ScanPanel({context,onScanned,existingData={},onManual}) {
       {/* GPS */}
       {geoMsg && state!=="idle" && state!=="scanning" && (
         <div style={{display:"flex",alignItems:"center",gap:8,padding:"9px 13px",marginBottom:10,background:geo?"rgba(48,209,88,0.07)":"rgba(255,255,255,0.03)",borderRadius:11,border:`0.5px solid ${geo?`${C.green}28`:C.border}`}}>
-          <span style={{fontSize:12}}>📍</span>
+          <Icon name="pin" size={14} color={geo?C.green:C.t3}/>
           <span style={{fontSize:11,color:geo?C.green:C.t3,fontWeight:500}}>{geoMsg}</span>
         </div>
       )}
@@ -439,7 +444,7 @@ function ScanPanel({context,onScanned,existingData={},onManual}) {
           <div style={{padding:"14px 18px 12px",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
             <div>
               <div style={{fontSize:11,color:state==="done"?C.green:C.t3,fontWeight:700,letterSpacing:"0.06em",textTransform:"uppercase"}}>
-                {state==="done"?"✓ Fields Extracted":"Manual Entry"}
+                {state==="done"?<IL i="check" size={13} gap={5} width={2.6}>Fields extracted</IL>:"Manual entry"}
               </div>
               <div style={{fontSize:12,color:C.t3,marginTop:1}}>Review and confirm</div>
             </div>
@@ -448,7 +453,7 @@ function ScanPanel({context,onScanned,existingData={},onManual}) {
           <Divider/>
           {context==="truck" && (
             <div style={{padding:"12px 18px",background:"rgba(255,159,10,0.04)"}}>
-              <div style={{fontSize:10,color:C.accent,fontWeight:700,letterSpacing:"0.07em",textTransform:"uppercase",marginBottom:10}}>⚖ Weights</div>
+              <div style={{fontSize:10,color:C.accent,fontWeight:700,letterSpacing:"0.07em",textTransform:"uppercase",marginBottom:10}}><IL i="scale" size={14} gap={6}>Weights</IL></div>
               <div style={{display:"grid",gridTemplateColumns:"1fr 1fr 1fr",gap:8}}>
                 {wF.map(k=>(
                   <Field key={k} label={{poidsBrut:"Brut",poidsTare:"Tare",poidsNet:"Net"}[k]}
@@ -467,7 +472,7 @@ function ScanPanel({context,onScanned,existingData={},onManual}) {
           <div style={{padding:"14px 18px"}}>
             <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:10}}>
               <div>
-                <div style={{fontSize:10,color:C.purple,fontWeight:700,letterSpacing:"0.07em",textTransform:"uppercase"}}>📸 Extra Photos</div>
+                <div style={{fontSize:10,color:C.purple,fontWeight:700,letterSpacing:"0.07em",textTransform:"uppercase"}}><IL i="camera" size={13} gap={6}>Extra photos</IL></div>
                 <div style={{fontSize:11,color:C.t4,marginTop:2}}>{context==="sample"?"Stock pile, material, etc.":"Loading, truck, cargo, etc."} · Optional</div>
               </div>
               <span style={{fontSize:11,color:C.t4,fontWeight:600}}>{extraPhotos.length}/3</span>
@@ -485,7 +490,7 @@ function ScanPanel({context,onScanned,existingData={},onManual}) {
                     {!p.uploading && !p.url && (
                       <div style={{position:"absolute",bottom:0,left:0,right:0,background:"rgba(255,69,58,0.85)",padding:"3px 0",textAlign:"center",fontSize:9,color:"#fff",fontWeight:700}}>Failed</div>
                     )}
-                    <button onClick={()=>removeExtraPhoto(i)} style={{position:"absolute",top:4,right:4,background:"rgba(0,0,0,0.7)",border:"none",borderRadius:"50%",color:"#fff",width:22,height:22,display:"flex",alignItems:"center",justifyContent:"center",fontSize:12,padding:0,lineHeight:1}}>×</button>
+                    <button onClick={()=>removeExtraPhoto(i)} style={{position:"absolute",top:4,right:4,background:"rgba(0,0,0,0.7)",border:"none",borderRadius:"50%",color:"#fff",width:22,height:22,display:"flex",alignItems:"center",justifyContent:"center",fontSize:12,padding:0,lineHeight:1}} aria-label="Remove photo"><Icon name="close" size={11} width={2.4}/></button>
                   </div>
                 ))}
               </div>
@@ -496,12 +501,12 @@ function ScanPanel({context,onScanned,existingData={},onManual}) {
                   background:`${C.purple}12`,border:`0.5px solid ${C.purple}30`,borderRadius:11,
                   padding:"11px 10px",color:C.purple,fontWeight:600,fontSize:12,
                   display:"flex",alignItems:"center",justifyContent:"center",gap:6,
-                }}>📷 Take Photo</button>
+                }}><Icon name="camera" size={16}/>Take photo</button>
                 <button className="tapSm" onClick={()=>extraUpRef.current?.click()} style={{
                   background:"rgba(255,255,255,0.04)",border:`0.5px solid ${C.border}`,borderRadius:11,
                   padding:"11px 10px",color:C.t3,fontWeight:500,fontSize:12,
                   display:"flex",alignItems:"center",justifyContent:"center",gap:6,
-                }}>🖼 Gallery</button>
+                }}><Icon name="image" size={16}/>Gallery</button>
               </div>
             )}
           </div>
@@ -518,7 +523,7 @@ function ScanPanel({context,onScanned,existingData={},onManual}) {
               display:"flex",alignItems:"center",justifyContent:"center",gap:10,
               boxShadow:saving?"none":`0 6px 20px ${C.green}38`,transition:"all 0.2s",
             }}>
-              {saving?<><Spinner size={16} color={C.t3}/> Saving…</>:"✓ Confirm & Log"}
+              {saving?<><Spinner size={16} color={C.t3}/> Saving…</>:<><Icon name="check" size={18} width={2.6}/>Confirm and log</>}
             </button>
           </div>
         </Card>
@@ -529,7 +534,7 @@ function ScanPanel({context,onScanned,existingData={},onManual}) {
           width:"100%",background:"rgba(255,255,255,0.03)",border:`0.5px solid ${C.border}`,
           borderRadius:14,padding:"14px 20px",color:C.t3,fontSize:14,fontWeight:500,
           display:"flex",alignItems:"center",justifyContent:"center",gap:8,marginTop:4,
-        }}>✏ Enter manually instead</button>
+        }}><Icon name="edit" size={16}/>Enter manually instead</button>
       )}
     </div>
   );
@@ -542,7 +547,7 @@ function Pipeline({stages,currentIndex,history,children}) {
       {stages.map((stage,i)=>{
         const done=i<currentIndex, cur=i===currentIndex, pending=i>currentIndex;
         return (
-          <div key={stage.id} style={{display:"flex",gap:14,opacity:pending?0.35:1,transition:"opacity 0.4s"}}>
+          <div key={stage.id} style={{display:"flex",gap:14,opacity:i>currentIndex+1?0.35:1,transition:"opacity 0.4s"}}>
             <div style={{display:"flex",flexDirection:"column",alignItems:"center",width:38,flexShrink:0}}>
               <div style={{
                 width:38,height:38,borderRadius:12,flexShrink:0,
@@ -553,7 +558,7 @@ function Pipeline({stages,currentIndex,history,children}) {
                 color:cur?"#000":done?stage.color:C.t4,
                 boxShadow:cur?`0 4px 18px ${stage.color}55`:"none",
                 transition:"all 0.4s",
-              }}>{done?"✓":i+1}</div>
+              }}>{done?<Icon name="check" size={16} width={2.6}/>:i+1}</div>
               {i<stages.length-1 && <div style={{width:1,flex:1,minHeight:18,background:done?stage.color:"rgba(255,255,255,0.07)",margin:"5px 0",borderRadius:1}}/>}
             </div>
             <div style={{flex:1,paddingBottom:i<stages.length-1?18:0,paddingTop:7}}>
@@ -588,7 +593,7 @@ function HeroCard({type,ticket,currentStage,stages,geo,onClear}) {
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:14}}>
           <div>
             <div style={{fontSize:10,color:C.t4,letterSpacing:"0.12em",textTransform:"uppercase",fontWeight:600,marginBottom:5}}>
-              {isTruck?"🚛 Active Transport":"🧪 Active Sample"}
+              {isTruck?<IL i="truck" size={14} gap={6}>Active transport</IL>:<IL i="flask" size={13} gap={6}>Active sample</IL>}
             </div>
             <div style={{fontSize:24,fontWeight:700,color:C.t1,letterSpacing:"-0.03em",lineHeight:1.1,marginBottom:4}}>
               {ticket?.ticketNo||"—"}
@@ -636,16 +641,16 @@ async function sendEmail(type, ticket, ts, geo, photoUrl, extraPhotos) {
   } catch(e) { console.warn("Email notify failed:", e.message); }
 }
 // ─── Sample Module ────────────────────────────────────────────────────────────
-function SampleModule({notify,addLog}) {
+function SampleModule({notify,toast,addLog}) {
   const [data,setData]       = useState(null);
   const [loading,setLoading] = useState(true);
   const [manual,setManual]   = useState(false);
   const [form,setForm]       = useState({});
-  const lastS=useRef(null); const poll=useRef(null);
+  const lastS=useRef(null);
   const SF=[["ticketNo","Ticket No"],["date","Date"],["supplier","Supplier"],["mineReference","Mine Ref"],["tonnage","Tonnage"],["collectionPoint","Collection Point"],["notes","Notes"]];
 
   async function load(n=true){
-    try{const r=await window.storage.get(SAMPLE_KEY, true);if(r){const d=JSON.parse(r.value);setData(d);if(n&&lastS.current!==null&&lastS.current!==d.currentStage){const s=SAMPLE_STAGES.find(x=>x.id===d.currentStage),t=d.ticket||{};notify(`🧪 ${t.ticketNo||""} → ${s?.label}`);}lastS.current=d.currentStage;}else setData(null);}catch{setData(null);}
+    try{const r=await window.storage.get(SAMPLE_KEY, true);if(r){const d=JSON.parse(r.value);setData(d);if(n&&lastS.current!==null&&lastS.current!==d.currentStage){const s=SAMPLE_STAGES.find(x=>x.id===d.currentStage),t=d.ticket||{};toast(`Sample ${t.ticketNo||""}: ${s?.label}`);}lastS.current=d.currentStage;}else setData(null);}catch{setData(null);}
     setLoading(false);
   }
   useEffect(()=>{load(false);return window.storage.watch(SAMPLE_KEY,()=>load(true));},[]);
@@ -660,7 +665,7 @@ function SampleModule({notify,addLog}) {
     setData(entry);lastS.current="collected";setForm({});setManual(false);
     const now = new Date().toLocaleString("en-GB",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"});
     notify(
-`🧪 SAMPLE COLLECTED — ${now}
+`SAMPLE COLLECTED — ${now}
 --------------------
 Ticket:      ${ticket.ticketNo||"—"}
 Date:        ${ticket.date||"—"}
@@ -685,7 +690,7 @@ Status: Collected`
     const now2 = new Date().toLocaleString("en-GB",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"});
     setData(updated);lastS.current=stageId;
     notify(
-`🧪 SAMPLE UPDATE — ${now2}
+`SAMPLE UPDATE — ${now2}
 --------------------
 Ticket:   ${newT.ticketNo||"—"}
 Supplier: ${newT.supplier||"—"}
@@ -710,7 +715,7 @@ Status: ${stage.label}`
             <Card style={{overflow:"visible"}}>
               <div style={{padding:"14px 18px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                 <div style={{fontSize:15,fontWeight:600,color:C.t1}}>Manual Entry</div>
-                <button onClick={()=>setManual(false)} style={{background:"rgba(255,255,255,0.05)",border:`0.5px solid ${C.border}`,borderRadius:9,padding:"6px 11px",fontSize:11,color:C.t2,fontWeight:600}}>← Scan</button>
+                <button onClick={()=>setManual(false)} style={{background:"rgba(255,255,255,0.05)",border:`0.5px solid ${C.border}`,borderRadius:9,padding:"6px 11px",fontSize:11,color:C.t2,fontWeight:600}}><IL i="back" size={12} gap={4}>Scan</IL></button>
               </div>
               <Divider/>
               <div style={{padding:"14px 18px",display:"grid",gridTemplateColumns:"1fr 1fr",gap:"12px 12px"}}>
@@ -741,7 +746,7 @@ Status: ${stage.label}`
           </Pipeline>
           {ci===SAMPLE_STAGES.length-1 && (
             <Card accent={C.purple} style={{marginTop:16,padding:"28px 22px",textAlign:"center",animation:"scaleIn 0.35s ease"}}>
-              <div style={{fontSize:34,marginBottom:10}}>🔬</div>
+              <Icon name="flask" size={34} color={C.purple} width={1.5} style={{margin:"0 auto 12px"}}/>
               <div style={{fontSize:17,color:C.purple,fontWeight:700,letterSpacing:"-0.02em"}}>All stages complete</div>
               <div style={{fontSize:12,color:C.t4,marginTop:5}}>Sample is at the laboratory</div>
             </Card>
@@ -753,17 +758,17 @@ Status: ${stage.label}`
 }
 
 // ─── Truck Module ─────────────────────────────────────────────────────────────
-function TruckModule({notify,addLog}) {
+function TruckModule({notify,toast,addLog}) {
   const [dest,setDest]       = useState("");
   const [data,setData]       = useState(null);
   const [loading,setLoading] = useState(true);
   const [manual,setManual]   = useState(false);
   const [form,setForm]       = useState({});
-  const lastS=useRef(null); const poll=useRef(null);
+  const lastS=useRef(null);
   const TF=[["ticketNo","N° Ticket"],["date","Date"],["lieuChargement","Lieu chargement"],["lieuLivraison","Lieu livraison"],["marchandise","Marchandise"],["transporteur","Transporteur"],["immatriculation","Immatriculation"],["heureDepart","Heure départ"],["fournisseur","Fournisseur"],["mineReference","Mine Ref"],["qualiteProduit","Qualité produit"],["responsableStock","Responsable"],["numeroChauffeur","N° Chauffeur"],["societe","Société"]];
 
   async function load(n=true){
-    try{const r=await window.storage.get(TRUCK_KEY, true);if(r){const d=JSON.parse(r.value);setData(d);if(n&&lastS.current!==null&&lastS.current!==d.currentStage){const s=TRUCK_STAGES.find(x=>x.id===d.currentStage),t=d.ticket||{};notify(`🚛 ${t.ticketNo||""} → ${s?.label}`);}lastS.current=d.currentStage;}else setData(null);}catch{setData(null);}
+    try{const r=await window.storage.get(TRUCK_KEY, true);if(r){const d=JSON.parse(r.value);setData(d);if(n&&lastS.current!==null&&lastS.current!==d.currentStage){const s=TRUCK_STAGES.find(x=>x.id===d.currentStage),t=d.ticket||{};toast(`Truck ${t.ticketNo||""}: ${s?.label}`);}lastS.current=d.currentStage;}else setData(null);}catch{setData(null);}
     setLoading(false);
   }
   useEffect(()=>{load(false);return window.storage.watch(TRUCK_KEY,()=>load(true));},[]);
@@ -771,7 +776,7 @@ function TruckModule({notify,addLog}) {
   const lbl=t=>{const ton=t.poidsNet&&t.poidsNet!=="TBD"?t.poidsNet:t.poidsBrut&&t.poidsBrut!=="TBD"?"~"+t.poidsBrut:"TBD";return`TRUCK · ${t.ticketNo||"—"} · ${t.immatriculation||"—"} · ${t.fournisseur||"—"} · ${ton}`;};
 
   async function registerLoaded(ticket){
-    if(!dest){notify(`Choose destination first: ${TRUCK_DESTINATIONS.join(", ")}`);return;}
+    if(!dest){toast(`Choose destination first: ${TRUCK_DESTINATIONS.join(", ")}`);return;}
     const t={poidsBrut:"TBD",poidsTare:"TBD",poidsNet:"TBD",...ticket,destination:dest};
     const entry={ticket:t,currentStage:"loaded",history:{loaded:new Date().toISOString()}};
     await window.storage.set(TRUCK_KEY,JSON.stringify(entry), true);
@@ -779,7 +784,7 @@ function TruckModule({notify,addLog}) {
     setData(entry);lastS.current="loaded";setForm({});setManual(false);setDest("");
     const now3 = new Date().toLocaleString("en-GB",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"});
     notify(
-`🚛 TRUCK LOADED — ${now3}
+`TRUCK LOADED — ${now3}
 --------------------
 Ticket:      ${t.ticketNo||"—"}
 Date:        ${t.date||"—"}
@@ -804,7 +809,7 @@ Status: Loaded — weights TBD`
     setData(updated);lastS.current="unloaded";
     const now4 = new Date().toLocaleString("en-GB",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"});
     notify(
-`🚛 TRUCK UNLOADED — ${now4}
+`TRUCK UNLOADED — ${now4}
 --------------------
 Ticket:      ${merged.ticketNo||"—"}
 Destination: ${merged.destination||"—"}
@@ -853,7 +858,7 @@ Status: Unloaded`
               <Card style={{overflow:"visible"}}>
                 <div style={{padding:"14px 18px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
                   <div style={{fontSize:15,fontWeight:600,color:C.t1}}>Manual Entry</div>
-                  <button onClick={()=>setManual(false)} style={{background:"rgba(255,255,255,0.05)",border:`0.5px solid ${C.border}`,borderRadius:9,padding:"6px 11px",fontSize:11,color:C.t2,fontWeight:600}}>← Scan</button>
+                  <button onClick={()=>setManual(false)} style={{background:"rgba(255,255,255,0.05)",border:`0.5px solid ${C.border}`,borderRadius:9,padding:"6px 11px",fontSize:11,color:C.t2,fontWeight:600}}><IL i="back" size={12} gap={4}>Scan</IL></button>
                 </div>
                 <Divider/>
                 <div style={{padding:"14px 18px",display:"grid",gridTemplateColumns:"1fr 1fr",gap:"12px 12px"}}>
@@ -876,9 +881,9 @@ Status: Unloaded`
           <Pipeline stages={stages} currentIndex={ci} history={data.history}>
             {(stage,i,isCur)=>(
               <div>
-                {stage.id==="unloaded"&&isCur && (
+                {stage.id==="unloaded"&&i===ci+1 && (
                   <div style={{marginTop:12,animation:"fadeUp 0.3s ease"}}>
-                    <div style={{fontSize:10,color:C.accent,fontWeight:700,marginBottom:8,letterSpacing:"0.07em",textTransform:"uppercase"}}>Scan ticket — Claude reads weights</div>
+                    <div style={{fontSize:10,color:C.accent,fontWeight:700,marginBottom:8,letterSpacing:"0.07em",textTransform:"uppercase"}}>On arrival: scan the weighed ticket</div>
                     <ScanPanel context="truck" onScanned={logUnloaded} existingData={data.ticket}/>
                   </div>
                 )}
@@ -887,9 +892,10 @@ Status: Unloaded`
           </Pipeline>
           {ci===TRUCK_STAGES.length-1 && (
             <Card accent={C.green} style={{marginTop:16,padding:"28px 22px",textAlign:"center",animation:"scaleIn 0.35s ease"}}>
-              <div style={{fontSize:34,marginBottom:10}}>✅</div>
+              <Icon name="check" size={34} color={C.green} width={2} style={{margin:"0 auto 12px"}}/>
               <div style={{fontSize:17,color:C.green,fontWeight:700,letterSpacing:"-0.02em"}}>Truck cycle complete</div>
               <div style={{fontSize:12,color:C.t4,marginTop:5}}>Net: {t.poidsNet||"—"}</div>
+              <button className="tap" onClick={clear} style={{marginTop:18,background:C.green,border:"none",borderRadius:14,padding:"13px 26px",color:"#000",fontWeight:700,fontSize:14}}>Log next truck</button>
             </Card>
           )}
         </>
@@ -920,13 +926,10 @@ async function downloadSlip(url, filename) {
   }
 }
 
-function LogModule({entries, onDelete, onResendAll, onUpdate, onFixAll, hasMore, onLoadMore}) {
+function LogModule({entries, loaded, onDelete, onUpdate, hasMore, onLoadMore}) {
   const [expanded,setExpanded] = useState({});
+  const [shown,setShown] = useState(40); // draw the list in steps, long lists are heavy on phones
   const [confirming,setConfirming] = useState(null);
-  const [resending,setResending] = useState(false);
-  const [showResendPicker,setShowResendPicker] = useState(false);
-  const [resendFrom,setResendFrom] = useState("");
-  const [resendTo,setResendTo] = useState("");
   const [editing,setEditing] = useState(null); // {id, ticket, type}
   const [editForm,setEditForm] = useState({});
 
@@ -941,53 +944,6 @@ function LogModule({entries, onDelete, onResendAll, onUpdate, onFixAll, hasMore,
     setEditing(null); setEditForm({});
   }
 
-  async function resendAll(filtered) {
-    setShowResendPicker(false);
-    setResending(true);
-    let sent = 0;
-    for (const entry of filtered) {
-      const t = entry.ticket || {};
-      const sh = entry.stageHistory?.[0];
-      const ts = sh?.ts ? new Date(sh.ts).toLocaleString("en-GB",{day:"2-digit",month:"short",hour:"2-digit",minute:"2-digit"}) : "—";
-      let msg = "";
-      if (entry.type === "truck") {
-        msg = `🚛 TRUCK LOADED — ${ts}
---------------------
-Ticket:      ${t.ticketNo||"—"}
-Destination: ${t.destination||"—"}
-Truck:       ${t.immatriculation||"—"}
-Fournisseur: ${t.fournisseur||"—"}
-Mine Ref:    ${t.mineReference||"—"}
-Poids brut:  ${t.poidsBrut||"—"}
-Poids tare:  ${t.poidsTare||"—"}
-Poids net:   ${t.poidsNet||"—"}
---------------------
-Status: ${sh?.label||"—"}`;
-      } else {
-        msg = `🧪 SAMPLE COLLECTED — ${ts}
---------------------
-Ticket:      ${t.ticketNo||"—"}
-Date:        ${t.date||"—"}
-Supplier:    ${t.supplier||"—"}
-Mine Ref:    ${t.mineReference||"—"}
-Tonnage:     ${t.tonnage||"—"}
-${t.notes?"Notes:       "+t.notes+"\n":""}--------------------
-Status: ${sh?.label||"—"}`;
-      }
-      try {
-        await fetch("/api/notify", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message: msg }),
-        });
-        sent++;
-      } catch(e) { console.warn("Failed to send entry", entry.id); }
-      // Small delay to avoid rate limiting
-      await new Promise(r => setTimeout(r, 300));
-    }
-    setResending(false);
-    alert(`Sent ${sent} of ${filtered.length} entries to WhatsApp.`);
-  }
   const toggle = id=>setExpanded(p=>({...p,[id]:!p[id]}));
   function handleDelete(e, id) {
     e.stopPropagation();
@@ -995,20 +951,14 @@ Status: ${sh?.label||"—"}`;
     else { setConfirming(id); setTimeout(()=>setConfirming(null), 3000); }
   }
 
+  if(!entries.length && !loaded) return (
+    <div style={{padding:"4px 0"}}>{[1,2,3,4].map(i=><div key={i} className="skeleton" style={{height:104,marginBottom:9,borderRadius:22}}/>)}</div>
+  );
   if(!entries.length) return (
     <div style={{padding:"80px 24px",textAlign:"center",animation:"fadeUp 0.4s ease"}}>
-      <div style={{fontSize:44,marginBottom:14,opacity:0.25}}>📋</div>
+      <Icon name="list" size={40} color={C.t4} width={1.4} style={{margin:"0 auto 16px"}}/>
       <div style={{fontSize:16,color:C.t2,fontWeight:600,marginBottom:6}}>No entries yet</div>
-      <div style={{fontSize:13,color:C.t4,lineHeight:1.6,marginBottom:24}}>Logged samples and trucks appear here</div>
-      <button onClick={async()=>{
-        try{
-          const r=await window.storage.get("bpi-log-v4",true);
-          if(r&&r.value){const d=JSON.parse(r.value);alert("Found "+d.length+" entries in Firebase. Reloading...");}
-          else{alert("Firebase returned empty for bpi-log-v4");}
-        }catch(e){alert("Firebase error: "+e.message);}
-      }} style={{background:C.bg2,border:"none",borderRadius:10,color:C.t2,padding:"10px 18px",fontSize:13,fontFamily:"inherit",cursor:"pointer"}}>
-        🔄 Check Firebase
-      </button>
+      <div style={{fontSize:13,color:C.t4,lineHeight:1.6}}>Logged samples and trucks appear here</div>
     </div>
   );
 
@@ -1019,25 +969,25 @@ Status: ${sh?.label||"—"}`;
           Newest first
         </div>
       </div>
-      {entries.map((entry,idx)=>{
+      {entries.slice(0,shown).map((entry,idx)=>{
         const isTruck=entry.type==="truck",color=isTruck?C.green:C.accent;
         const last=entry.stageHistory?.[entry.stageHistory.length-1];
         const et=entry.ticket||{},open=expanded[entry.id];
         return (
-          <Card key={entry.id} style={{marginBottom:9,overflow:"hidden",animation:`fadeUp 0.3s ease ${Math.min(idx,6)*0.04}s both`}}>
+          <Card key={entry.id} style={{marginBottom:9,overflow:"hidden",...(idx<8?{animation:`fadeUp 0.3s ease ${idx*0.04}s both`}:{})}}>
             <div className="tap" onClick={()=>toggle(entry.id)} style={{padding:"12px 14px",cursor:"pointer"}}>
               <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:4}}>
                 <div style={{display:"flex",alignItems:"center",gap:7}}>
                   <Pill label={isTruck?"TRUCK":"SAMPLE"} color={color} small/>
                   {isTruck && et.destination && <Pill label={`→ ${et.destination}`} color={C.accent} small/>}
-                  {entry.geo && <span style={{fontSize:11}}>📍</span>}
+                  {entry.geo && <Icon name="pin" size={13} color={C.t3}/>}
                 </div>
-                <div style={{color:C.t4,fontSize:13,transition:"transform 0.2s",transform:open?"rotate(180deg)":"none"}}>▼</div>
+                <Icon name="down" size={16} color={C.t4} style={{transition:"transform 0.2s",transform:open?"rotate(180deg)":"none"}}/>
               </div>
               <div style={{fontSize:14,color:C.t1,fontWeight:600,marginBottom:3}}>
                 {isTruck
                   ? `${et.ticketNo||"—"}  ·  ${et.immatriculation||"—"}  ·  ${et.fournisseur||"—"}`
-                  : `${et.supplier||"—"}`}
+                  : `${et.supplier||(et.ticketNo?"Ticket "+et.ticketNo:"—")}`}
               </div>
               {isTruck && et.mineReference && <div style={{fontSize:12,color:C.t3,marginBottom:2}}>{et.mineReference}</div>}
               {!isTruck && <div style={{fontSize:12,color:C.t3,marginBottom:2}}>{et.mineReference||""}{et.tonnage?" · "+et.tonnage:""}</div>}
@@ -1056,7 +1006,7 @@ Status: ${sh?.label||"—"}`;
                   <span style={{
                     background:"rgba(191,90,242,0.12)",border:"none",borderRadius:8,color:"#BF5AF2",
                     fontSize:11,fontWeight:700,padding:"6px 10px",
-                  }}>📸 {et._extraPhotos.length}</span>
+                  }}><IL i="camera" size={13} gap={5}>{et._extraPhotos.length}</IL></span>
                 )}
                 <button onClick={e=>{e.stopPropagation();startEdit(e,entry);}} style={{background:"rgba(10,132,255,0.12)",border:"none",borderRadius:8,color:"#0A84FF",fontSize:12,fontWeight:700,padding:"6px 12px",fontFamily:"inherit"}}>Edit</button>
                 <button onClick={e=>{e.stopPropagation();handleDelete(e,entry.id);}} style={{background:confirming===entry.id?"#FF453A":"rgba(255,69,58,0.12)",border:"none",borderRadius:8,color:confirming===entry.id?"#fff":"#FF453A",fontSize:12,fontWeight:700,padding:"6px 12px",fontFamily:"inherit",transition:"all 0.2s"}}>
@@ -1117,7 +1067,7 @@ Status: ${sh?.label||"—"}`;
                   <>
                     <Divider/>
                     <div style={{padding:"12px 16px"}}>
-                      <div style={{fontSize:10,color:C.purple,letterSpacing:"0.08em",textTransform:"uppercase",fontWeight:700,marginBottom:8}}>📸 Extra Photos ({et._extraPhotos.length})</div>
+                      <div style={{fontSize:10,color:C.purple,letterSpacing:"0.08em",textTransform:"uppercase",fontWeight:700,marginBottom:8}}>Extra photos ({et._extraPhotos.length})</div>
                       <div style={{display:"grid",gridTemplateColumns:et._extraPhotos.length===1?"1fr":"1fr 1fr 1fr",gap:8}}>
                         {et._extraPhotos.map((url,pi)=>(
                           <a key={pi} href={url} target="_blank" rel="noreferrer" style={{borderRadius:11,overflow:"hidden",border:`0.5px solid ${C.border}`,display:"block"}}>
@@ -1134,54 +1084,12 @@ Status: ${sh?.label||"—"}`;
           </Card>
         );
       })}
-      {hasMore && (
-        <button onClick={onLoadMore} style={{width:"100%",background:"rgba(255,255,255,0.04)",border:`0.5px solid ${C.border}`,borderRadius:14,padding:"14px",color:C.t2,fontSize:13,fontWeight:600,marginTop:4}}>Load older entries</button>
+      {(hasMore || entries.length>shown) && (
+        <button onClick={()=>{if(entries.length<=shown+40&&hasMore)onLoadMore();setShown(n=>n+40);}} style={{width:"100%",background:"rgba(255,255,255,0.04)",border:`0.5px solid ${C.border}`,borderRadius:14,padding:"14px",color:C.t2,fontSize:13,fontWeight:600,marginTop:4}}>Show older entries</button>
       )}
-      {showResendPicker && (() => {
-        const from = resendFrom ? new Date(resendFrom+"T00:00:00") : null;
-        const to   = resendTo   ? new Date(resendTo+"T23:59:59")   : null;
-        const filtered = entries.filter(e => {
-          const ts = e.stageHistory?.[0]?.ts;
-          if (!ts) return true;
-          const d = new Date(ts);
-          if (from && d < from) return false;
-          if (to   && d > to)   return false;
-          return true;
-        });
-        return (
-          <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.85)",zIndex:1000,display:"flex",alignItems:"flex-end",padding:"0 0 20px 0"}}>
-            <div style={{background:"#1C1C1E",borderRadius:"20px 20px 16px 16px",width:"100%",padding:"20px 16px"}}>
-              <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:18}}>
-                <div style={{fontSize:16,fontWeight:700,color:"#fff"}}>Resend to WhatsApp</div>
-                <button onClick={()=>setShowResendPicker(false)} style={{background:"rgba(255,255,255,0.08)",border:"none",borderRadius:8,color:"rgba(255,255,255,0.6)",padding:"6px 12px",fontSize:13,fontFamily:"inherit"}}>Cancel</button>
-              </div>
-              <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12,marginBottom:16}}>
-                <div>
-                  <div style={{fontSize:10,color:"rgba(255,255,255,0.4)",letterSpacing:"0.08em",textTransform:"uppercase",marginBottom:6}}>From</div>
-                  <input type="date" value={resendFrom} onChange={e=>setResendFrom(e.target.value)}
-                    style={{width:"100%",background:"rgba(255,255,255,0.07)",border:"1px solid rgba(255,255,255,0.1)",borderRadius:10,padding:"10px 12px",color:"#fff",fontSize:14,fontFamily:"inherit",boxSizing:"border-box",colorScheme:"dark"}}
-                  />
-                </div>
-                <div>
-                  <div style={{fontSize:10,color:"rgba(255,255,255,0.4)",letterSpacing:"0.08em",textTransform:"uppercase",marginBottom:6}}>To</div>
-                  <input type="date" value={resendTo} onChange={e=>setResendTo(e.target.value)}
-                    style={{width:"100%",background:"rgba(255,255,255,0.07)",border:"1px solid rgba(255,255,255,0.1)",borderRadius:10,padding:"10px 12px",color:"#fff",fontSize:14,fontFamily:"inherit",boxSizing:"border-box",colorScheme:"dark"}}
-                  />
-                </div>
-              </div>
-              <div style={{fontSize:12,color:"rgba(255,255,255,0.4)",textAlign:"center",marginBottom:14}}>
-                {filtered.length} {filtered.length===1?"entry":"entries"} selected{(!resendFrom&&!resendTo)?" (all entries)":""}
-              </div>
-              <button onClick={()=>resendAll(filtered)} disabled={filtered.length===0} style={{width:"100%",background:filtered.length===0?"rgba(255,255,255,0.05)":"rgba(48,209,88,0.15)",border:"none",borderRadius:12,color:filtered.length===0?"rgba(255,255,255,0.3)":"#30D158",padding:"14px",fontSize:15,fontWeight:700,fontFamily:"inherit"}}>
-                Send {filtered.length} {filtered.length===1?"Entry":"Entries"}
-              </button>
-            </div>
-          </div>
-        );
-      })()}
       {editing && (
-        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.85)",zIndex:1000,display:"flex",alignItems:"flex-end",padding:"0 0 20px 0"}}>
-          <div style={{background:"#1C1C1E",borderRadius:"20px 20px 16px 16px",width:"100%",maxHeight:"85vh",overflow:"auto",padding:"20px 16px"}}>
+        <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.85)",zIndex:1000,display:"flex",alignItems:"flex-end"}}>
+          <div style={{background:"#1C1C1E",borderRadius:"20px 20px 0 0",width:"100%",maxWidth:640,margin:"0 auto",maxHeight:"85vh",overflow:"auto",padding:"20px 16px calc(env(safe-area-inset-bottom) + 20px)"}}>
             <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:18}}>
               <div style={{fontSize:16,fontWeight:700,color:"#fff"}}>Edit Entry</div>
               <button onClick={cancelEdit} style={{background:"rgba(255,255,255,0.08)",border:"none",borderRadius:8,color:"rgba(255,255,255,0.6)",padding:"6px 12px",fontSize:13,fontFamily:"inherit"}}>Cancel</button>
@@ -1194,11 +1102,6 @@ Status: ${sh?.label||"—"}`;
                 />
               </div>
             ))}
-            {editing?.type==="sample" && (
-              <button onClick={()=>saveEdit(true)} style={{width:"100%",background:"rgba(48,209,88,0.15)",border:"1px solid rgba(48,209,88,0.3)",borderRadius:12,color:"#30D158",padding:"12px",fontSize:14,fontWeight:700,fontFamily:"inherit",marginTop:8,marginBottom:6}}>
-                Fix Status → Collected
-              </button>
-            )}
             <button onClick={()=>saveEdit(false)} style={{width:"100%",background:"#0A84FF",border:"none",borderRadius:12,color:"#fff",padding:"14px",fontSize:15,fontWeight:700,fontFamily:"inherit",marginTop:2}}>
               Save Changes
             </button>
@@ -1214,7 +1117,8 @@ export default function App() {
   const [mode,setMode]     = useState(null);
   const [toast,setToast]   = useState(null);
   const [log,setLog]       = useState([]);
-  const toastRef=useRef(null); const pollRef=useRef(null);
+  const [logLoaded,setLogLoaded] = useState(false);
+  const toastRef=useRef(null);
 
 
 
@@ -1229,7 +1133,7 @@ export default function App() {
       if (!res.ok) {
         console.error("WhatsApp error:", data.error);
         // Show brief error toast so we know it failed
-        setToast("⚠️ WhatsApp: " + (data.error || "failed"));
+        showToast("Saved. The WhatsApp message was not sent: " + (data.error || "failed"));
       } else {
         console.log("WhatsApp sent:", data.sid);
       }
@@ -1238,12 +1142,14 @@ export default function App() {
     }
   }
 
-  function notify(msg) {
+  // On-screen message only
+  function showToast(msg) {
     setToast(msg);
     clearTimeout(toastRef.current);
-    toastRef.current = setTimeout(()=>setToast(null), 5000);
-    sendWhatsApp(msg);
+    toastRef.current = setTimeout(()=>setToast(null), 4000);
   }
+  // On-screen message (first line) + full WhatsApp message
+  function notify(msg) { const t=msg.split("\n")[0].replace(/^[A-Z ]+/,m=>m[0]+m.slice(1).toLowerCase()); showToast(t); sendWhatsApp(msg); }
 
   // ─── Auto-update: compare with the deployed version ───
   const [newVersion,setNewVersion] = useState(false);
@@ -1277,13 +1183,26 @@ export default function App() {
     return()=>{window.removeEventListener("online",on);window.removeEventListener("offline",off);window.removeEventListener("bpi-save-error",err);};
   },[]);
   useEffect(()=>{
-    let unsub=()=>{}, alive=true;
-    migrateOldLog().then(()=>{
+    let got=false, alive=true, unsub=()=>{};
+    const backup=async()=>{ // the old single-document log, only if the live list can't be read
+      try{const r=await window.storage.get(LOG_KEY);if(alive&&!got)setLog(JSON.parse(r.value)||[]);}catch{/* nothing */}
+      if(alive)setLogLoaded(true);
+    };
+    const slow=setTimeout(()=>{if(!got)backup();},10000);
+    // same start order as before, but never wait more than 3 seconds for the one-off check
+    Promise.race([migrateOldLog(),new Promise(r=>setTimeout(r,3000))]).then(()=>{
       if(!alive) return;
       const q=query(collection(_db,"bpi"),orderBy("_logTs","desc"),limit(logLimit));
-      unsub=onSnapshot(q,{includeMetadataChanges:true},snap=>{const es=snap.docs.map(d=>d.data().entry).filter(Boolean);knownIds.current=new Set(es.map(e=>e.id));setLog(es);setLogMore(snap.size>=logLimit);setPending(snap.docs.filter(d=>d.metadata.hasPendingWrites).length);},async e=>{console.error("log listener:",e.message);try{const r=await window.storage.get(LOG_KEY,true);setLog(JSON.parse(r.value)||[]);}catch{/* nothing */}});
+      unsub=onSnapshot(q,{includeMetadataChanges:true},snap=>{
+        if(snap.empty&&snap.metadata.fromCache) return; // nothing on this phone yet: wait for the server
+        got=true;
+        const es=snap.docs.map(d=>d.data().entry).filter(Boolean);
+        knownIds.current=new Set(es.map(e=>e.id));
+        setLog(es);setLogLoaded(true);setLogMore(snap.size>=logLimit);
+        setPending(snap.docs.filter(d=>d.metadata.hasPendingWrites).length);
+      },e=>{console.error("log listener:",e.message);backup();});
     });
-    return()=>{alive=false;unsub();};
+    return()=>{alive=false;clearTimeout(slow);unsub();};
   },[logLimit]);
   // Bridge: phones still running an old copy of the app save into the old single log
   // document. Copy any entry found there that the new log doesn't have yet.
@@ -1308,12 +1227,6 @@ export default function App() {
   async function addLog(entry){setLog(l=>[entry,...l]);saveLater(setDoc(logRef(entry.id),{_logTs:Date.now(),entry}));}
   // keep a marker (no _logTs, so it's hidden) so the bridge never re-imports a deleted entry
   async function deleteLog(id){setLog(l=>l.filter(e=>e.id!==id));saveLater(setDoc(logRef(id),{deleted:true,deletedAt:Date.now()}));}
-  async function fixAllSampleStatuses(){
-    const b=writeBatch(_db);
-    log.filter(e=>e.type==="sample").forEach(e=>b.set(logRef(e.id),{entry:{...e,stageHistory:e.stageHistory?.map(sh=>({...sh,label:"Collected",stage:"collected"}))}},{merge:true}));
-    await b.commit();
-    alert("All sample statuses fixed to Collected.");
-  }
   async function updateLog(id,ticket,fixStage=false){
     const u=log.map(e=>{
       if(e.id!==id) return e;
@@ -1328,11 +1241,11 @@ export default function App() {
   }
 
   const TABS=[
-    {id:"sample",icon:"🧪",label:"Sample",color:C.accent},
-    {id:"truck", icon:"🚛",label:"Truck",  color:C.green},
-    {id:"invoice",icon:"🧾",label:"Invoice",color:C.purple},
-    {id:"price", icon:"💰",label:"Pricing",color:"#64D2FF"},
-    {id:"log",   icon:"📋",label:"Log",    color:C.blue},
+    {id:"sample",icon:"flask",label:"Sample",color:C.accent},
+    {id:"truck", icon:"truck",label:"Truck",  color:C.green},
+    {id:"invoice",icon:"receipt",label:"Invoice",color:C.purple},
+    {id:"price", icon:"tag",label:"Pricing",color:"#64D2FF"},
+    {id:"log",   icon:"list",label:"Log",    color:C.blue},
   ];
 
   return (
@@ -1356,7 +1269,7 @@ export default function App() {
           backdropFilter:"blur(28px) saturate(1.6)",
           WebkitBackdropFilter:"blur(28px) saturate(1.6)",
           borderBottom:`0.5px solid ${C.border}`,
-          padding:"13px 18px 11px",
+          padding:"calc(env(safe-area-inset-top) + 13px) 18px 11px",
         }}>
           <div style={{display:"flex",alignItems:"center",gap:13}}>
             <img src="/bpi-mark.png" alt="BPI" style={{height:30,width:"auto",display:"block",flexShrink:0}}/>
@@ -1376,7 +1289,7 @@ export default function App() {
         {/* ── TAB BAR ─────────────────────────────────────────── */}
         <div style={{padding:"14px 14px 4px"}}>
           {newVersion && (
-            <button onClick={()=>location.reload()} style={{width:"100%",marginBottom:12,background:C.blue,border:"none",borderRadius:14,padding:"12px",color:"#000",fontWeight:700,fontSize:14}}>↻ New version available, tap to update</button>
+            <button onClick={()=>location.reload()} style={{width:"100%",marginBottom:12,background:C.blue,border:"none",borderRadius:14,padding:"12px",color:"#000",fontWeight:700,fontSize:14}}><IL i="refresh" size={16}>New version available, tap to update</IL></button>
           )}
           <div style={{display:"flex",gap:4,background:"rgba(255,255,255,0.04)",backdropFilter:"blur(10px)",borderRadius:18,border:`0.5px solid ${C.border}`,padding:4}}>
             {TABS.map(tab=>{
@@ -1386,13 +1299,13 @@ export default function App() {
                   onClick={()=>setMode(mode===tab.id?null:tab.id)}
                   style={{
                     flex:1,minWidth:0,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:3,
-                    padding:"9px 2px 8px",background:active?tab.color:"transparent",border:"none",borderRadius:14,
+                    padding:"9px 2px 7px",background:active?tab.color:"transparent",border:"none",borderRadius:14,
                     color:active?"#000":C.t3,fontWeight:active?700:500,fontSize:11.5,
                     letterSpacing:active?"-0.01em":"0.01em",
                     transition:"all 0.22s cubic-bezier(0.34,1.56,0.64,1)",
                     boxShadow:active?`0 4px 16px ${tab.color}45`:"none",position:"relative",
                   }}>
-                  <span style={{fontSize:17,lineHeight:1}}>{tab.icon}</span>
+                  <Icon name={tab.icon} size={20} width={active?2.1:1.8}/>
                   <span>{tab.label}</span>
                   {tab.badge>0 && (
                     <div style={{
@@ -1411,17 +1324,17 @@ export default function App() {
 
         {/* ── CONTENT ─────────────────────────────────────────── */}
         <div style={{padding:"12px 14px 60px"}}>
-          {mode==="sample" && <SampleModule notify={notify} addLog={addLog}/>}
-          {mode==="truck"  && <TruckModule  notify={notify} addLog={addLog}/>}
+          {mode==="sample" && <SampleModule notify={notify} toast={showToast} addLog={addLog}/>}
+          {mode==="truck"  && <TruckModule  notify={notify} toast={showToast} addLog={addLog}/>}
           {mode==="invoice" && <InvoiceModule notify={notify}/>}
-          {mode==="price"  && <PricingModule notify={notify}/>}
-          {mode==="log"    && <LogModule entries={log} onDelete={deleteLog} onResendAll={true} onUpdate={updateLog} onFixAll={fixAllSampleStatuses} hasMore={logMore} onLoadMore={()=>setLogLimit(n=>n+LOG_PAGE)}/>}
+          {mode==="price"  && <PricingModule notify={showToast}/>}
+          {mode==="log"    && <LogModule entries={log} loaded={logLoaded} onDelete={deleteLog} onUpdate={updateLog} hasMore={logMore} onLoadMore={()=>setLogLimit(n=>n+LOG_PAGE)}/>}
           {!mode && (
             <div style={{padding:"80px 24px",textAlign:"center",animation:"fadeUp 0.5s ease"}}>
               <img src="/bpi-logo.png" alt="Barite Processing International" style={{width:"min(240px,70vw)",height:"auto",display:"block",margin:"0 auto 28px"}}/>
               <div style={{fontSize:20,fontWeight:700,color:C.t1,letterSpacing:"-0.03em",marginBottom:8}}>BPI Tracker</div>
               <div style={{fontSize:14,color:C.t4,lineHeight:1.7,maxWidth:260,margin:"0 auto"}}>
-                Sample to register a ticket, Truck to log a transport,<br/>Invoice to scan a supplier invoice, Pricing for lab results
+                Samples, trucks, supplier invoices and barite pricing in one place
               </div>
             </div>
           )}
