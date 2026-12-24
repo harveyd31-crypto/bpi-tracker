@@ -58,7 +58,7 @@ async function readLabSheet(b64) {
   const resp = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": API_KEY, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
-    body: JSON.stringify({ model: OCR_MODEL, max_tokens: 3000, messages: [{ role: "user", content: [
+    body: JSON.stringify({ model: OCR_MODEL, max_tokens: 8000, messages: [{ role: "user", content: [
       { type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } },
       { type: "text", text: LAB_PROMPT },
     ] }] }),

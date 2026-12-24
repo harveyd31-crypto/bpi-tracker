@@ -38,6 +38,8 @@ const CATS = [
 ];
 const catOf = r => CATS.find(c => c.id === (r?.category || "barite")) || CATS[0];
 const isBarite = r => catOf(r).id === "barite";
+const isQuote = r => r?.docType === "quote"; // a devis: kept on file, never counted as spending
+const docName = r => isQuote(r) ? "quote" : r.docType === "bon" ? "bon" : "invoice";
 
 // Worked examples given to the model with every scan (public/invoice-example*.jpg)
 const EXAMPLE_JSON = {
@@ -143,7 +145,7 @@ const EXAMPLE_HAND_JSON = {
 };
 
 const INVOICE_PROMPT = `You read Moroccan invoices (factures) written in French for BPI (Barite Processing International).
-They are either barite supply (barytine bought from miners) or business expenses (fuel stations, hotels, anything else).
+They are either barite supply (barytine bought from miners) or business expenses of any kind (garages, fuel stations, hotels, shops, spare parts, services, transport, telecom, administration...). Work out what each document is even if it looks nothing like the examples.
 
 Many are not printed invoices but small handwritten "Bon pour" slips or carnet factures (French, sometimes with Arabic), with phonetic spelling, a stamp and a handwritten amount in dirhams (DH, Dhs, MAD).
 
@@ -159,19 +161,22 @@ ${JSON.stringify(EXAMPLE_BON_JSON)}
 Image 4, handwritten carnet facture ("PARFEM ORIJINAL" = Parfum original; "TOTAL 3000,00 DH"). Correct reading:
 ${JSON.stringify(EXAMPLE_HAND_JSON)}
 
-Image 5 is the NEW document. Read it the same way and return ONLY a JSON object with exactly the same keys.
+Image 5 is the NEW document. Read it the same way and return ONLY a JSON object with exactly the same keys, plus "notes". Write "lines" as the LAST key.
 Rules:
 - The amount is the most important field. Find the total in dirhams carefully: it may be written "50,00 DH", "* 200,00 DH *", "3000,00 Dhs", or be the only number on the slip. Do not confuse it with the date or a phone number. If there is only one amount, it is totalTTC and the lineTotal of the single line.
-- docType: "bon" for a "Bon pour" / ورقة لأجل slip or a simple receipt without invoice details, otherwise "invoice".
-- category: "barite" for barite/barytine supply, "fuel" for gasoil/essence/carburant/fuel station, "hotel" for hotel/hébergement/nuitée/chambre, "vehicle" for lavage voiture/car wash, garage, mécanique, pneus, vidange, pièces auto, "food" for restaurant/café/repas/snack, otherwise "other".
-- expenseLabel: for expenses, 1 to 3 plain words saying what was bought, in English, e.g. "Car wash", "Gasoil", "Hotel night", "Perfume", "Tyre repair". Empty for barite.
+- docType: "bon" for a "Bon pour" / ورقة لأجل slip or a simple receipt without invoice details, "quote" for a DEVIS, facture proforma, offre de prix or estimate (nothing is owed yet; its number goes in invoiceNo), otherwise "invoice".
+- The total to pay is the final one: "Total TTC", "Net à payer", "Montant TTC". Ignore subtotals (Sous-total pièces, Total MO, Total intervention, Total OR) and never add them up. The amount in words confirms it.
+- category: "barite" for barite/barytine supply, "fuel" for gasoil/essence/carburant/fuel station, "hotel" for hotel/hébergement/nuitée/chambre, "vehicle" for anything about a car, pickup or truck: lavage, garage, car dealer, révision, vidange, mécanique, pneus, pièces auto, filters, engine oil, "food" for restaurant/café/repas/snack, otherwise "other". Judge by what was bought and by the supplier's trade.
+- expenseLabel: for expenses, 1 to 5 plain English words saying what it is as a whole, not a list of the lines, e.g. "Car wash", "Gasoil", "Hotel night", "Pickup service 15,000 km", "Tyre repair", "Office supplies", "Phone bill". Always fill it for an expense: if it is not stated, make your best guess from the lines and the supplier. Empty for barite.
+- supplierName is who issued the document (logo, letterhead, footer), never BPI, which is the client.
+- notes: one short line of useful facts that have no other field, e.g. "Great Wall pickup 42385 Y 6, 15 863 km" or "Valid until 22/01/2027". Otherwise "".
 - Interpret phonetic or misspelled handwriting into the intended French word for designations ("lavag voitur" = "Lavage voiture").
 - supplierName: from the stamp or letterhead if there is one (often the stamp says the business name, activity, town and phone).
 - doubts: list in plain words the fields you could not read with confidence (e.g. "total", "date", "supplier"). Empty list if everything is clear.
 - If no quantity or unit price is written, use null for them; do not invent them.
 - priceBasis: "TTC" when the printed unit price includes TVA (e.g. "P.U. TTC"), otherwise "HT". lineTotal must be on the SAME basis as unitPrice (if the unit price is TTC, use the TTC line amount).
 - Numbers use French format: the comma is the decimal separator and spaces or dots group thousands ("500,000" = 500, "187 500,00" = 187500). Return quantity, unitPrice, lineTotal, totalHT, tva, totalTTC as plain JSON numbers.
-- One entry in "lines" per invoice line. If the unit is not printed and the goods are barite/barytine, use "T" (tonnes).
+- One entry in "lines" per invoice line, keeping designations short. With more than 25 lines, give the 25 largest and add one line "Other items" with the remaining amount. If the unit is not printed and the goods are barite/barytine, use "T" (tonnes).
 - If there is no TVA line, tva = 0 and totalTTC = totalHT.
 - Copy invoiceNo, dates, ICE, CNSS and phone digits exactly as printed. Dates as DD/MM/YYYY.
 - If a field is absent or unreadable use "" (or null for numbers). Never invent numbers; read what is written.
@@ -258,9 +263,9 @@ export function summaryText(rec) {
   const t = totalsOf(rec);
   if (!isBarite(rec)) {
     const what = rec.expenseLabel || (rec.lines || []).map(l => l.designation).filter(Boolean).join(", ") || catOf(rec).long;
-    const q = t.qty && t.unit ? `, ${fmtQty(t.qty)} ${t.unit}${t.avgPrice !== null ? ` at ${fmtMAD(t.avgPrice)}/${t.unit}` : ""}` : "";
-    const ref = [rec.docType === "bon" ? "bon" : rec.invoiceNo && `facture ${rec.invoiceNo}`, rec.invoiceDate].filter(Boolean).join(", ");
-    return `${rec.supplierName || "Supplier"}: ${what}, ${fmtMAD(t.ttc)}${t.tva ? ` incl. ${fmtMAD(t.tva)} TVA` : ""}${q}${ref ? ` (${ref})` : ""}.`;
+    const q = t.qty && t.unit && rec.lines.length === 1 ? `, ${fmtQty(t.qty)} ${t.unit}${t.avgPrice !== null ? ` at ${fmtMAD(t.avgPrice)}/${t.unit}` : ""}` : "";
+    const ref = [rec.docType === "bon" ? "bon" : rec.invoiceNo && `${isQuote(rec) ? "devis" : "facture"} ${rec.invoiceNo}`, rec.invoiceDate].filter(Boolean).join(", ");
+    return `${rec.supplierName || "Supplier"}: ${isQuote(rec) ? "quote for " : ""}${what}, ${fmtMAD(t.ttc)}${t.tva ? ` incl. ${fmtMAD(t.tva)} TVA` : ""}${q}${ref ? ` (${ref})` : ""}.`;
   }
   const goods = (rec.lines || []).map(l => l.designation).filter(Boolean).join(", ") || "goods";
   const qty = t.qty ? `${fmtQty(t.qty)} ${t.unit || ""} of ${goods.toLowerCase()}` : goods.toLowerCase();
@@ -293,28 +298,60 @@ async function urlToDataUrl(url) {
 }
 const imgSize = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res({ w: i.naturalWidth, h: i.naturalHeight }); i.onerror = rej; i.src = src; });
 
-async function scanInvoice(b64) {
-  const examples = (await Promise.all(["/invoice-example.jpg", "/invoice-example-fuel.jpg", "/invoice-example-bon.jpg", "/invoice-example-handwritten.jpg"].map(urlToDataUrl))).map(u => u.split(",")[1]);
+// The reply as an object, even if it was cut short: everything complete before the cut is kept
+export function readReply(raw) {
+  const t = raw.replace(/```json|```/g, ""), a = t.indexOf("{"); if (a < 0) throw new Error("nothing readable on this photo");
+  const s = t.slice(a), end = s.lastIndexOf("}");
+  try { return JSON.parse(s.slice(0, end + 1)); } catch { /* repair below */ }
+  const cuts = []; let str = false;
+  for (let i = 0; i < s.length; i++) { const c = s[i]; if (str) { if (c === "\\") i++; else if (c === '"') str = false; } else if (c === '"') str = true; else if (c === "," || c === "}" || c === "]") cuts.push(c === "," ? i : i + 1); }
+  for (const cut of cuts.reverse()) {
+    const part = s.slice(0, cut), close = []; let q = false;
+    for (let i = 0; i < part.length; i++) { const c = part[i]; if (q) { if (c === "\\") i++; else if (c === '"') q = false; } else if (c === '"') q = true; else if (c === "{") close.push("}"); else if (c === "[") close.push("]"); else if (c === "}" || c === "]") close.pop(); }
+    try { return { ...JSON.parse(part + close.reverse().join("")), cut: true }; } catch { /* cut earlier */ }
+  }
+  throw new Error("the reading was incomplete");
+}
+
+async function askReader(content) {
   const resp = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": API_KEY, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
-    body: JSON.stringify({
-      model: OCR_MODEL, max_tokens: 1500, messages: [{
-        role: "user", content: [
-          ...examples.map(data => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } })),
-          { type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } },
-          { type: "text", text: INVOICE_PROMPT },
-        ]
-      }]
-    })
+    body: JSON.stringify({ model: OCR_MODEL, max_tokens: 8000, messages: [{ role: "user", content }] })
   });
   const data = await resp.json();
   if (data.error) throw new Error(data.error.message);
-  const txt = data.content.map(c => c.text || "").join("").replace(/```json|```/g, "").trim();
-  const j = JSON.parse(txt.slice(txt.indexOf("{"), txt.lastIndexOf("}") + 1));
-  j.lines = Array.isArray(j.lines) ? j.lines : [];
+  return readReply((data.content || []).map(c => c.text || "").join(""));
+}
+const photo = data => ({ type: "image", source: { type: "base64", media_type: "image/jpeg", data } });
+
+// Fill in what the arithmetic already tells us
+export function complete(j) {
+  j.lines = (Array.isArray(j.lines) ? j.lines : []).filter(l => l && typeof l === "object");
   j.doubts = Array.isArray(j.doubts) ? j.doubts.filter(Boolean).map(String) : [];
+  if (!["invoice", "bon", "quote"].includes(j.docType)) j.docType = "invoice";
+  if (!CATS.some(c => c.id === j.category)) j.category = "other";
+  const ht = num(j.totalHT), tva = num(j.tva), ttc = num(j.totalTTC);
+  if (ttc === null && ht !== null) j.totalTTC = Math.round((ht + (tva || 0)) * 100) / 100;
+  else if (ttc === null && !j.cut) { // no total printed: add the lines up
+    const sum = j.lines.reduce((a, l) => a + (num(l.lineTotal) ?? (num(l.quantity) || 0) * (num(l.unitPrice) || 0)), 0);
+    if (sum) { j.totalTTC = Math.round((sum + (j.lines.every(l => l.priceBasis === "TTC") ? 0 : tva || 0)) * 100) / 100; j.doubts.push("total (worked out from the lines)"); }
+  }
+  if (j.cut) { j.doubts.push("the last lines"); delete j.cut; }
   return j;
+}
+
+async function scanInvoice(b64) {
+  const examples = (await Promise.all(["/invoice-example.jpg", "/invoice-example-fuel.jpg", "/invoice-example-bon.jpg", "/invoice-example-handwritten.jpg"].map(urlToDataUrl))).map(u => u.split(",")[1]);
+  let j = null, err = null;
+  try { j = await askReader([...examples.map(photo), photo(b64), { type: "text", text: INVOICE_PROMPT }]); } catch (e) { err = e; }
+  if (!j || (num(j.totalTTC) === null && num(j.totalHT) === null)) { // second look, essentials only
+    try {
+      const k = await askReader([photo(b64), { type: "text", text: `This is an expense document received by BPI (Barite Processing International, Morocco). Return ONLY JSON: {"docType":"invoice|bon|quote","category":"${CATS.map(c => c.id).join("|")}","expenseLabel":"1 to 5 English words saying what it is","supplierName":"","invoiceNo":"","invoiceDate":"DD/MM/YYYY","totalHT":0,"tva":0,"totalTTC":0,"doubts":[]}. docType is "quote" for a DEVIS or proforma. totalTTC is the final amount to pay. Numbers are plain JSON numbers; the document uses a comma for decimals. Use null for what is not written; never invent an amount.` }]);
+      j = j ? { ...j, ...Object.fromEntries(Object.entries(k).filter(([, v]) => v !== null && v !== "" && !Array.isArray(v))) } : k;
+    } catch (e) { if (!j) throw err || e; }
+  }
+  return complete(j);
 }
 
 // ─── PDF ──────────────────────────────────────────────────────────────────────
@@ -324,7 +361,7 @@ const pdfQty = n => n === null || n === undefined ? "-" : latin(n.toLocaleString
 
 export function pdfName(rec) {
   const s = x => String(x || "").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
-  return `Facture_${s(rec.invoiceNo) || "sans-numero"}_${s(rec.supplierName) || "fournisseur"}.pdf`;
+  return `${isQuote(rec) ? "Devis" : "Facture"}_${s(rec.invoiceNo) || "sans-numero"}_${s(rec.supplierName) || "fournisseur"}.pdf`;
 }
 
 export async function buildInvoicePdf(rec, imageDataUrl) {
@@ -380,7 +417,7 @@ async function buildSummaryPdf(rec) {
     });
     return yy;
   };
-  const y1 = col(M, "Supplier", [["Type", catOf(rec).long + (rec.expenseLabel ? ` - ${rec.expenseLabel}` : "")], ["Document", rec.docType === "bon" ? "Bon / receipt" : "Invoice"], ["Name", rec.supplierName], ["Activity", rec.supplierDetails], ["Address", rec.supplierAddress], ["Tax status", rec.supplierTaxStatus], ["ICE", rec.supplierICE], ["CNSS", rec.supplierCNSS], ["Phone", rec.supplierPhone]]);
+  const y1 = col(M, "Supplier", [["Type", catOf(rec).long + (rec.expenseLabel ? ` - ${rec.expenseLabel}` : "")], ["Document", isQuote(rec) ? "Quote (devis)" : rec.docType === "bon" ? "Bon / receipt" : "Invoice"], ["Name", rec.supplierName], ["Activity", rec.supplierDetails], ["Address", rec.supplierAddress], ["Tax status", rec.supplierTaxStatus], ["ICE", rec.supplierICE], ["CNSS", rec.supplierCNSS], ["Phone", rec.supplierPhone]]);
   const y2 = col(W / 2 + 4, "Invoice", [["Facture N°", rec.invoiceNo], ["Date", rec.invoiceDate], ["Place", rec.place], ["Client", rec.clientName], ["Client ICE", rec.clientICE], ["Allocation", allocOf(rec.allocation)?.long || "Not assigned"]]);
   y = Math.max(y1, y2) + 5;
 
@@ -438,11 +475,11 @@ export function approvalMessage(rec) {
       }).join("\n")
     : `${plain(t.ttc)} MAD.`;
   const total = lines.length > 1 ? `\nTotal: ${plain(t.ttc)} MAD.` : "";
-  const from = `${rec.supplierName || "supplier"}${rec.invoiceNo ? ` (facture ${rec.invoiceNo}${rec.invoiceDate ? `, ${rec.invoiceDate}` : ""})` : rec.invoiceDate ? ` (${rec.invoiceDate})` : ""}`;
+  const from = `${rec.supplierName || "supplier"}${rec.invoiceNo ? ` (${isQuote(rec) ? "devis" : "facture"} ${rec.invoiceNo}${rec.invoiceDate ? `, ${rec.invoiceDate}` : ""})` : rec.invoiceDate ? ` (${rec.invoiceDate})` : ""}`;
   if (isBarite(rec)) {
     return `Dear Arun,\n\nPlease find attached new invoice from ${from}.\n\nDensity: \n\n${lineTxt}${total}\n\nAttached the result it comes from.\n\nCan you please run approvals.`;
   }
-  return `Dear Arun,\n\nPlease find attached new ${rec.docType === "bon" ? "bon" : "invoice"} from ${from}${rec.expenseLabel ? ` - ${rec.expenseLabel}` : ""}.\n\n${lineTxt}${total}\n\nCan you please run approvals.`;
+  return `Dear Arun,\n\nPlease find attached new ${docName(rec)} from ${from}${rec.expenseLabel ? ` - ${rec.expenseLabel}` : ""}.\n\n${lineTxt}${total}\n\nCan you please run approvals.`;
 }
 
 async function copyText(txt) {
@@ -488,8 +525,13 @@ function SummaryCard({ rec }) {
     <div>
       <div style={{ fontSize: 13.5, color: C.t1, lineHeight: 1.55, marginBottom: 12 }}>{summaryText(rec)}</div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 12 }}>
-        <Stat label="Quantity" value={t.qty ? `${fmtQty(t.qty)} ${t.unit}` : "—"} />
-        <Stat label={`Price / ${t.unit || "unit"}${t.basis === "TTC" ? " TTC" : ""}`} value={t.avgPrice !== null && t.qty ? fmtQty(Math.round(t.avgPrice * 100) / 100) : "—"} />
+        {isBarite(rec) || (t.qty > 0 && t.unit && (rec.lines || []).length === 1) ? <>
+          <Stat label="Quantity" value={t.qty ? `${fmtQty(t.qty)} ${t.unit}` : "—"} />
+          <Stat label={`Price / ${t.unit || "unit"}${t.basis === "TTC" ? " TTC" : ""}`} value={t.avgPrice !== null && t.qty ? fmtQty(Math.round(t.avgPrice * 100) / 100) : "—"} />
+        </> : <>
+          <Stat label="Total HT" value={t.ht ? fmtQty(t.ht) : "—"} />
+          <Stat label="TVA" value={t.tva ? fmtQty(t.tva) : "—"} />
+        </>}
         <Stat label="Total TTC" value={t.ttc ? fmtQty(t.ttc) : "—"} color={C.green} />
       </div>
       {issues.length === 0
@@ -606,7 +648,7 @@ function aggregate(recs) {
 function InvoiceDashboard({ list: all, onBack }) {
   const [kind, setKind] = useState("barite");
   const isExp = kind === "expenses";
-  const list = all.filter(r => isExp ? !isBarite(r) : isBarite(r));
+  const list = all.filter(r => !isQuote(r)).filter(r => isExp ? !isBarite(r) : isBarite(r));
   const [period, setPeriod] = useState("month");
   const [alloc, setAlloc] = useState("all");
   const now = new Date();
@@ -855,17 +897,17 @@ export default function InvoiceModule({ notify }) {
     }
   }
 
-  async function readImage(small) {
+  async function readImage(small, again) {
     try {
       setImg(small);
-      photoP.current = uploadPhoto(small.blob, "supplier-invoices").catch(() => null);
-      setMsg("Reading invoice…");
+      if (!again || !photoP.current) photoP.current = uploadPhoto(small.blob, "supplier-invoices").catch(() => null);
+      setMsg("Reading the document…");
       if (!API_KEY) throw new Error("API key not configured");
       const j = await scanInvoice(small.b64);
       const r = { ...EMPTY(), ...j, lines: j.lines.length ? j.lines : EMPTY().lines };
       setRec(r); setState("review"); setMsg("");
     } catch (e) {
-      setRec(EMPTY()); setState("error"); setMsg("Couldn't read it automatically (" + e.message + "). Fill in the fields below.");
+      setRec(EMPTY()); setState("error"); setMsg(navigator.onLine === false ? "No connection, so it could not be read. Try again when you have signal, or fill in the fields." : "Couldn't read it automatically: " + e.message + ". Try again, or fill in the fields.");
     }
   }
 
@@ -884,14 +926,14 @@ export default function InvoiceModule({ notify }) {
       setList(l => [r, ...l]);
       putInvoice(r).catch(e => alert("Invoice not saved: " + e.message)); // queued offline, sent when signal returns
       const t = totalsOf(r);
-      notify(`INVOICE RECORDED
+      notify(`${isQuote(r) ? "QUOTE (DEVIS) RECORDED" : "INVOICE RECORDED"}
 --------------------
 Fournisseur: ${r.supplierName || "—"}
-Facture:     ${r.invoiceNo || "—"} · ${r.invoiceDate || "—"}
-Quantité:    ${t.qty ? fmtQty(t.qty) + " " + t.unit : "—"}
-Prix unit.:  ${t.avgPrice !== null && t.qty ? fmtMAD(t.avgPrice) : "—"}
+${isQuote(r) ? "Devis:  " : "Facture:"}     ${r.invoiceNo || "—"} · ${r.invoiceDate || "—"}
+Quantité:    ${t.qty && (isBarite(r) || r.lines.length === 1) ? fmtQty(t.qty) + " " + t.unit : "—"}
+Prix unit.:  ${t.avgPrice !== null && t.qty && (isBarite(r) || r.lines.length === 1) ? fmtMAD(t.avgPrice) : "—"}
 Total TTC:   ${fmtMAD(t.ttc)}
-Type:        ${catOf(r).long}
+Type:        ${catOf(r).long}${r.expenseLabel ? " - " + r.expenseLabel : ""}
 Affectation: ${allocOf(r.allocation)?.long || "—"}
 --------------------
 ${r.issues.length ? r.issues.length + " point(s) to review" : "Checks OK"}`);
@@ -915,7 +957,7 @@ ${r.issues.length ? r.issues.length + " point(s) to review" : "Checks OK"}`);
 
   // Month summary
   const now = new Date();
-  const monthRecs = list.filter(r => { const d = parseDate(r.invoiceDate) || new Date(r.createdAt); return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear(); });
+  const monthRecs = list.filter(r => !isQuote(r)).filter(r => { const d = parseDate(r.invoiceDate) || new Date(r.createdAt); return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear(); });
   const bySupplier = {};
   monthRecs.filter(isBarite).forEach(r => { const k = r.supplierName || "—"; const t = totalsOf(r); bySupplier[k] = bySupplier[k] || { n: 0, qty: 0, ttc: 0, unit: t.unit }; bySupplier[k].n++; bySupplier[k].qty += t.qty; bySupplier[k].ttc += t.ttc || 0; });
   const mBar = monthRecs.filter(isBarite), mExp = monthRecs.filter(r => !isBarite(r));
@@ -963,16 +1005,17 @@ ${r.issues.length ? r.issues.length + " point(s) to review" : "Checks OK"}`);
             </div>
           )}
           <div style={{ padding: "14px 18px 4px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <div style={{ fontSize: 11, color: state === "review" ? C.purple : C.t3, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase" }}>{state === "review" ? <IL i="check" size={13} gap={5} width={2.6}>Invoice read: check the figures</IL> : "Manual entry"}</div>
+            <div style={{ fontSize: 11, color: state === "review" ? C.purple : C.t3, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase" }}>{state === "review" ? <IL i="check" size={13} gap={5} width={2.6}>{`${isQuote(rec) ? "Quote" : rec.docType === "bon" ? "Bon" : "Invoice"} read: check the figures`}</IL> : "Manual entry"}</div>
             <button onClick={reset} style={{ background: "rgba(255,255,255,0.05)", border: `0.5px solid ${C.border}`, borderRadius: 9, padding: "6px 11px", fontSize: 11, color: C.t2, fontWeight: 600 }}>Cancel</button>
           </div>
-          {state === "error" && msg !== "Manual entry" && <div style={{ padding: "4px 18px", fontSize: 12, color: C.accent }}>{msg}</div>}
+          {state === "error" && msg !== "Manual entry" && <div style={{ padding: "4px 18px", fontSize: 13, lineHeight: 1.5, color: C.accent }}>{msg}
+            {img && <button className="tapSm" onClick={() => { setState("scanning"); readImage(img, true); }} style={{ display: "block", width: "100%", marginTop: 10, background: C.purple, border: "none", borderRadius: 12, padding: "13px", color: "#000", fontWeight: 700, fontSize: 14 }}>Read again</button>}</div>}
 
           <div style={{ padding: "10px 18px 0" }}><CategoryPicker value={rec.category} onChange={v => set("category", v)} /></div>
-          <div style={{ padding: "10px 18px 0", display: "grid", gridTemplateColumns: isBarite(rec) ? "1fr" : "1fr 1fr", gap: 10, alignItems: "end" }}>
+          <div style={{ padding: "10px 18px 0", display: "grid", gap: 10 }}>
             {!isBarite(rec) && <Field label="What is it" value={rec.expenseLabel} onChange={e => set("expenseLabel", e.target.value)} highlight={!!rec.expenseLabel} />}
             <div style={{ display: "flex", background: "rgba(255,255,255,0.05)", borderRadius: 11, padding: 3, border: `0.5px solid ${C.border}` }}>
-              {[["invoice", "Facture"], ["bon", "Bon"]].map(([id, label]) => {
+              {[["invoice", "Facture"], ["bon", "Bon"], ["quote", "Devis"]].map(([id, label]) => {
                 const on = (rec.docType || "invoice") === id;
                 return <button key={id} onClick={() => set("docType", id)} style={{ flex: 1, background: on ? "rgba(255,255,255,0.16)" : "transparent", border: "none", borderRadius: 9, padding: "9px 6px", color: on ? C.t1 : C.t3, fontWeight: 700, fontSize: 12.5 }}>{label}</button>;
               })}
@@ -1039,20 +1082,22 @@ ${r.issues.length ? r.issues.length + " point(s) to review" : "Checks OK"}`);
             <div onClick={() => setOpen(o => ({ ...o, [r.id]: !o[r.id] }))} style={{ padding: "14px 16px", cursor: "pointer" }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 5 }}>
                 <div style={{ display: "flex", gap: 6 }}>
-                  <Pill label={isBarite(r) ? "INVOICE" : catOf(r).label} color={catOf(r).color} small />
+                  <Pill label={isBarite(r) ? (isQuote(r) ? "Barite" : "INVOICE") : catOf(r).label} color={catOf(r).color} small />
                   {r.docType === "bon" && <Pill label="BON" color={C.t3} small />}
+                  {isQuote(r) && <Pill label="DEVIS" color={C.blue || "#64D2FF"} small />}
                   {n ? <Pill label={`${n} to review`} color={C.accent} small /> : <Pill label="checked" color={C.green} small />}
                   {allocOf(r.allocation) && <Pill label={allocOf(r.allocation).label} color={allocOf(r.allocation).color} small />}
                 </div>
                 <span style={{ fontSize: 11, color: C.t4 }}>{r.invoiceDate || new Date(r.createdAt).toLocaleDateString("en-GB")}</span>
               </div>
               <div style={{ fontSize: 14, color: C.t1, fontWeight: 600 }}>{r.supplierName || "—"}{isBarite(r) ? ` · N° ${r.invoiceNo || "—"}` : r.expenseLabel ? ` · ${r.expenseLabel}` : ""}</div>
-              <div style={{ fontSize: 12, color: C.t3, marginTop: 2 }}>{t.qty ? `${fmtQty(t.qty)} ${t.unit} · ` : ""}{t.avgPrice !== null && t.qty ? `${fmtQty(Math.round(t.avgPrice * 100) / 100)}/${t.unit} · ` : ""}<span style={{ color: C.green, fontWeight: 600 }}>{fmtMAD(t.ttc)}</span></div>
+              <div style={{ fontSize: 12, color: C.t3, marginTop: 2 }}>{t.qty && (isBarite(r) || r.lines?.length === 1) ? `${fmtQty(t.qty)} ${t.unit} · ` : ""}{t.avgPrice !== null && t.qty && (isBarite(r) || (t.unit && r.lines?.length === 1)) ? `${fmtQty(Math.round(t.avgPrice * 100) / 100)}/${t.unit} · ` : ""}<span style={{ color: C.green, fontWeight: 600 }}>{fmtMAD(t.ttc)}</span></div>
             </div>
             {isOpen && (
               <div style={{ padding: "0 16px 14px", animation: "fadeUp 0.2s ease" }}>
                 <Divider style={{ marginBottom: 12 }} />
                 <SummaryCard rec={r} />
+                {isQuote(r) && <button className="tapSm" onClick={() => setField(r.id, "docType", "invoice")} style={{ width: "100%", marginTop: 12, background: "rgba(255,255,255,0.04)", border: `0.5px solid ${C.border}`, borderRadius: 11, padding: "12px", color: C.t1, fontWeight: 700, fontSize: 12.5 }}>Count as invoice</button>}
                 <div style={{ fontSize: 10, fontWeight: 700, color: C.t4, letterSpacing: "0.07em", textTransform: "uppercase", margin: "14px 0 6px 2px" }}>Type</div>
                 <CategoryPicker value={r.category} onChange={v => setField(r.id, "category", v)} />
                 <div style={{ fontSize: 10, fontWeight: 700, color: C.t4, letterSpacing: "0.07em", textTransform: "uppercase", margin: "14px 0 6px 2px" }}>Allocation</div>

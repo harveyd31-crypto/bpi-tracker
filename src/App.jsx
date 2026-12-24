@@ -134,7 +134,7 @@ If a field is blank or unreadable use empty string. Never invent data.`;
   const resp = await fetch("https://api.anthropic.com/v1/messages",{
     method:"POST",
     headers:{"Content-Type":"application/json","x-api-key":API_KEY,"anthropic-version":"2023-06-01","anthropic-dangerous-direct-browser-access":"true"},
-    body:JSON.stringify({model:OCR_MODEL,max_tokens:1000,messages:[{role:"user",content:[
+    body:JSON.stringify({model:OCR_MODEL,max_tokens:4000,messages:[{role:"user",content:[
       {type:"image",source:{type:"base64",media_type:"image/jpeg",data:templateB64}},
       {type:"image",source:{type:"base64",media_type:mime||"image/jpeg",data:b64}},
       {type:"text",text:prompt}
