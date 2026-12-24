@@ -15,8 +15,8 @@ export default async function handler(req, res) {
 
   const isTruck = type === "truck";
   const subject = isTruck
-    ? `Truck Loaded${ticket.destination ? " to " + ticket.destination : ""} — ${ticket.ticketNo || "—"} · ${ticket.immatriculation || "—"} · ${ticket.fournisseur || "—"}`
-    : `Sample Collected — ${ticket.supplier || "—"} · ${ticket.mineReference || "—"} · ${ticket.tonnage || "—"}`;
+    ? `🚛 Truck Loaded${ticket.destination ? " → " + ticket.destination : ""} — ${ticket.ticketNo || "—"} · ${ticket.immatriculation || "—"} · ${ticket.fournisseur || "—"}`
+    : `🧪 Sample Collected — ${ticket.supplier || "—"} · ${ticket.mineReference || "—"} · ${ticket.tonnage || "—"}`;
 
   const photoSection = photoUrl ? `
     <div style="margin-top:24px;">
@@ -27,7 +27,7 @@ export default async function handler(req, res) {
   const extraPhotosArr = Array.isArray(extraPhotos) ? extraPhotos : [];
   const extraPhotosSection = extraPhotosArr.length > 0 ? `
     <div style="margin-top:24px;">
-      <div style="font-size:11px;color:#888;text-transform:uppercase;letter-spacing:0.08em;margin-bottom:10px;">Extra Photos (${extraPhotosArr.length})</div>
+      <div style="font-size:11px;color:#888;text-transform:uppercase;letter-spacing:0.08em;margin-bottom:10px;">📸 Extra Photos (${extraPhotosArr.length})</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         ${extraPhotosArr.map((url, i) => `<img src="${url}" style="width:${extraPhotosArr.length===1?'100%':'48%'};max-width:240px;border-radius:8px;display:block;object-fit:cover;" />`).join("")}
       </div>
@@ -73,6 +73,7 @@ export default async function handler(req, res) {
       </tr>`).join("");
 
   const color = isTruck ? "#30D158" : "#FF9F0A";
+  const icon = isTruck ? "🚛" : "🧪";
 
   const html = `
 <!DOCTYPE html>
@@ -83,6 +84,7 @@ export default async function handler(req, res) {
     
     <!-- Header -->
     <div style="background:#000;padding:24px 28px;display:flex;align-items:center;">
+      <div style="font-size:28px;margin-right:14px;">${icon}</div>
       <div>
         <div style="font-size:11px;color:${color};font-weight:700;letter-spacing:0.12em;text-transform:uppercase;">BPI Agadir · Field Operations</div>
         <div style="font-size:20px;color:#fff;font-weight:700;margin-top:2px;">${isTruck ? "Truck Loaded" : "Sample Collected"}</div>

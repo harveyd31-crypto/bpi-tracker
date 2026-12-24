@@ -1,7 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { jsPDF } from "jspdf";
 import { C, Card, Field, Spinner, Pill, Divider, uploadPhoto, API_KEY, OCR_MODEL, _fs } from "./App.jsx";
-import { Icon, IL } from "./Icons.jsx";
 import { loadImage, detectQuad, warp, enhance, canvasToJpeg, FULL } from "./docscan.js";
 
 // ─── Config ───────────────────────────────────────────────────────────────────
@@ -493,9 +492,9 @@ function SummaryCard({ rec }) {
         <Stat label="Total TTC" value={t.ttc ? fmtQty(t.ttc) : "—"} color={C.green} />
       </div>
       {issues.length === 0
-        ? <div style={{ fontSize: 12, color: C.green, padding: "9px 12px", background: `${C.green}10`, borderRadius: 10, border: `0.5px solid ${C.green}30` }}><IL i="check" size={14} width={2.6}>{`Quantities × prices and totals${t.tva ? " incl. TVA" : ""} check out`}</IL></div>
+        ? <div style={{ fontSize: 12, color: C.green, padding: "9px 12px", background: `${C.green}10`, borderRadius: 10, border: `0.5px solid ${C.green}30` }}>✓ Quantities × prices and totals{t.tva ? " incl. TVA" : ""} check out</div>
         : <div style={{ fontSize: 12, color: C.accent, padding: "9px 12px", background: `${C.accent}10`, borderRadius: 10, border: `0.5px solid ${C.accent}30`, lineHeight: 1.6 }}>
-            <div style={{ fontWeight: 700, marginBottom: 2 }}><IL i="alert" size={14} gap={6}>{`${issues.length} point${issues.length > 1 ? "s" : ""} to review`}</IL></div>
+            <div style={{ fontWeight: 700, marginBottom: 2 }}>⚠ {issues.length} point{issues.length > 1 ? "s" : ""} to review</div>
             {issues.map((s, i) => <div key={i}>• {s}</div>)}
           </div>}
     </div>
@@ -768,9 +767,9 @@ function CropEditor({ src, corners, found, onChange, onAuto, onCancel, onConfirm
         </div>
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginTop: 12 }}>
-        <button className="tapSm" style={btn} onClick={onAuto}><IL i="frame" size={15} gap={6}>Auto</IL></button>
-        <button className="tapSm" style={btn} onClick={() => onChange(FULL.map(c => [...c]))}><IL i="expand" size={15} gap={6}>Full photo</IL></button>
-        <button className="tapSm" style={btn} onClick={() => onChange([corners[3], corners[0], corners[1], corners[2]])}><IL i="refresh" size={15} gap={6}>Rotate</IL></button>
+        <button className="tapSm" style={btn} onClick={onAuto}>✨ Auto</button>
+        <button className="tapSm" style={btn} onClick={() => onChange(FULL.map(c => [...c]))}>⤢ Full photo</button>
+        <button className="tapSm" style={btn} onClick={() => onChange([corners[3], corners[0], corners[1], corners[2]])}>↻ Rotate</button>
       </div>
       <button onClick={() => setClean(!clean)} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", width: "100%", marginTop: 12, background: "none", border: "none", padding: "4px 2px", fontSize: 13, color: C.t2 }}>
         <span>Clean up shadows (scan look)</span>
@@ -778,7 +777,7 @@ function CropEditor({ src, corners, found, onChange, onAuto, onCancel, onConfirm
           <span style={{ position: "absolute", top: 3, left: clean ? 21 : 3, width: 20, height: 20, borderRadius: "50%", background: "#fff", transition: "left 0.2s" }} />
         </span>
       </button>
-      <button className="tap" onClick={onConfirm} style={{ width: "100%", marginTop: 12, background: `linear-gradient(145deg,${C.purple},#9a3fd0)`, border: "none", borderRadius: 14, padding: "15px", color: "#000", fontWeight: 700, fontSize: 15, boxShadow: `0 6px 20px ${C.purple}40` }}><IL i="check" size={18} width={2.6}>Crop and read</IL></button>
+      <button className="tap" onClick={onConfirm} style={{ width: "100%", marginTop: 12, background: `linear-gradient(145deg,${C.purple},#9a3fd0)`, border: "none", borderRadius: 14, padding: "15px", color: "#000", fontWeight: 700, fontSize: 15, boxShadow: `0 6px 20px ${C.purple}40` }}>✓ Crop & read</button>
     </Card>
   );
 }
@@ -804,16 +803,17 @@ export default function InvoiceModule({ notify }) {
   const photoP = useRef(null);
 
   useEffect(() => {
-    migrateOldInvoices(); // background
-    {
+    let unsub = () => {}, alive = true;
+    migrateOldInvoices().then(() => {
+      if (!alive) return;
       const q = _fs.query(_fs.collection(_fs._db, "bpi"), _fs.orderBy("_invTs", "desc"));
-      const unsub = _fs.onSnapshot(q, snap => {
+      unsub = _fs.onSnapshot(q, snap => {
         const recs = snap.docs.map(d => d.data().rec).filter(Boolean);
         setList(recs.map(r => ({ ...r, issues: checkInvoice({ ...r, doubts: [] }, recs) })));
         setLoaded(true);
       }, () => setLoaded(true));
-      return unsub;
-    }
+    });
+    return () => { alive = false; unsub(); };
   }, []);
 
 
@@ -884,7 +884,7 @@ export default function InvoiceModule({ notify }) {
       setList(l => [r, ...l]);
       putInvoice(r).catch(e => alert("Invoice not saved: " + e.message)); // queued offline, sent when signal returns
       const t = totalsOf(r);
-      notify(`INVOICE RECORDED
+      notify(`🧾 INVOICE RECORDED
 --------------------
 Fournisseur: ${r.supplierName || "—"}
 Facture:     ${r.invoiceNo || "—"} · ${r.invoiceDate || "—"}
@@ -894,7 +894,7 @@ Total TTC:   ${fmtMAD(t.ttc)}
 Type:        ${catOf(r).long}
 Affectation: ${allocOf(r.allocation)?.long || "—"}
 --------------------
-${r.issues.length ? r.issues.length + " point(s) to review" : "Checks OK"}`);
+${r.issues.length ? "⚠ " + r.issues.length + " point(s) to review" : "✓ Checks OK"}`);
       if (!photoUrl) alert("Saved, but the photo upload failed. Delete and rescan to attach it.");
       reset();
     } catch (e) { alert("Error saving: " + e.message); }
@@ -934,10 +934,10 @@ ${r.issues.length ? r.issues.length + " point(s) to review" : "Checks OK"}`);
       {state === "idle" && (
         <>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10, marginBottom: 18 }}>
-            <button className="tap" onClick={() => camRef.current?.click()} style={{ background: `linear-gradient(145deg,${C.purple},#9a3fd0)`, border: "none", borderRadius: 16, padding: "17px 14px", color: "#000", fontWeight: 700, fontSize: 15, boxShadow: `0 6px 20px ${C.purple}45` }}><IL i="camera" size={19} gap={8}>Scan invoice</IL></button>
-            <button className="tap" onClick={() => upRef.current?.click()} style={{ background: "rgba(255,255,255,0.06)", border: `0.5px solid ${C.borderStrong}`, borderRadius: 16, padding: "17px 14px", color: C.t1, fontWeight: 600, fontSize: 15 }}><IL i="image" size={19} gap={8}>Upload</IL></button>
+            <button className="tap" onClick={() => camRef.current?.click()} style={{ background: `linear-gradient(145deg,${C.purple},#9a3fd0)`, border: "none", borderRadius: 16, padding: "17px 14px", color: "#000", fontWeight: 700, fontSize: 15, boxShadow: `0 6px 20px ${C.purple}45` }}>📷 Scan invoice</button>
+            <button className="tap" onClick={() => upRef.current?.click()} style={{ background: "rgba(255,255,255,0.06)", border: `0.5px solid ${C.borderStrong}`, borderRadius: 16, padding: "17px 14px", color: C.t1, fontWeight: 600, fontSize: 15 }}>🖼 Upload</button>
           </div>
-          <button onClick={() => { setRec(EMPTY()); setState("error"); setMsg("Manual entry"); }} style={{ width: "100%", background: "rgba(255,255,255,0.03)", border: `0.5px solid ${C.border}`, borderRadius: 14, padding: "12px", color: C.t3, fontSize: 13, marginBottom: 18 }}><IL i="edit" size={15} gap={8}>Enter manually instead</IL></button>
+          <button onClick={() => { setRec(EMPTY()); setState("error"); setMsg("Manual entry"); }} style={{ width: "100%", background: "rgba(255,255,255,0.03)", border: `0.5px solid ${C.border}`, borderRadius: 14, padding: "12px", color: C.t3, fontSize: 13, marginBottom: 18 }}>✏ Enter manually instead</button>
         </>
       )}
 
@@ -963,7 +963,7 @@ ${r.issues.length ? r.issues.length + " point(s) to review" : "Checks OK"}`);
             </div>
           )}
           <div style={{ padding: "14px 18px 4px", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <div style={{ fontSize: 11, color: state === "review" ? C.purple : C.t3, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase" }}>{state === "review" ? <IL i="check" size={13} gap={5} width={2.6}>Invoice read: check the figures</IL> : "Manual entry"}</div>
+            <div style={{ fontSize: 11, color: state === "review" ? C.purple : C.t3, fontWeight: 700, letterSpacing: "0.06em", textTransform: "uppercase" }}>{state === "review" ? "✓ Invoice read: check the figures" : "Manual entry"}</div>
             <button onClick={reset} style={{ background: "rgba(255,255,255,0.05)", border: `0.5px solid ${C.border}`, borderRadius: 9, padding: "6px 11px", fontSize: 11, color: C.t2, fontWeight: 600 }}>Cancel</button>
           </div>
           {state === "error" && msg !== "Manual entry" && <div style={{ padding: "4px 18px", fontSize: 12, color: C.accent }}>{msg}</div>}
@@ -984,7 +984,7 @@ ${r.issues.length ? r.issues.length + " point(s) to review" : "Checks OK"}`);
             {FIELDS_TOP.map(([k, l]) => <Field key={k} label={l} value={rec[k]} onChange={e => set(k, e.target.value)} highlight={!!rec[k]} />)}
           </div>
           <div style={{ padding: "0 18px 12px" }}>
-            <button onClick={() => setMore(m => !m)} style={{ background: "none", border: "none", color: C.t3, fontSize: 12, fontWeight: 600, padding: 0 }}><IL i={more ? "up" : "down"} size={13} gap={5}>{`${more ? "Hide" : "Show"} supplier and client details`}</IL></button>
+            <button onClick={() => setMore(m => !m)} style={{ background: "none", border: "none", color: C.t3, fontSize: 12, fontWeight: 600, padding: 0 }}>{more ? "▲ Hide" : "▼ Show"} supplier & client details</button>
             {more && <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginTop: 12 }}>
               {FIELDS_MORE.map(([k, l]) => <Field key={k} label={l} value={rec[k]} onChange={e => set(k, e.target.value)} />)}
             </div>}
@@ -1004,7 +1004,7 @@ ${r.issues.length ? r.issues.length + " point(s) to review" : "Checks OK"}`);
           </div>
           <div style={{ padding: "4px 18px 18px" }}>
             <button className="tap" onClick={save} disabled={saving} style={{ width: "100%", background: saving ? "rgba(255,255,255,0.05)" : `linear-gradient(145deg,${C.green},#25a145)`, border: "none", borderRadius: 14, padding: "16px", color: saving ? C.t3 : "#000", fontWeight: 700, fontSize: 15, display: "flex", alignItems: "center", justifyContent: "center", gap: 10, boxShadow: saving ? "none" : `0 6px 20px ${C.green}38` }}>
-              {saving ? <><Spinner size={16} color={C.t3} /> Saving…</> : <><Icon name="check" size={18} width={2.6} />Save</>}
+              {saving ? <><Spinner size={16} color={C.t3} /> Saving…</> : "✓ Save"}
             </button>
           </div>
         </Card>
@@ -1058,13 +1058,13 @@ ${r.issues.length ? r.issues.length + " point(s) to review" : "Checks OK"}`);
                 <div style={{ fontSize: 10, fontWeight: 700, color: C.t4, letterSpacing: "0.07em", textTransform: "uppercase", margin: "14px 0 6px 2px" }}>Allocation</div>
                 <AllocPicker value={r.allocation} onChange={v => setAllocation(r.id, v)} />
                 <div style={{ display: "grid", gridTemplateColumns: r.photoUrl ? "1fr 1fr 0.8fr" : "1fr 0.8fr", gap: 8, marginTop: 12 }}>
-                  <button className="tapSm" onClick={() => pdf(r)} disabled={busy === r.id} style={{ background: `${C.purple}18`, border: `0.5px solid ${C.purple}40`, borderRadius: 11, padding: "11px", color: C.purple, fontWeight: 700, fontSize: 12 }}>{busy === r.id ? "Building…" : <IL i="file" size={14} gap={6}>PDF</IL>}</button>
-                  {r.photoUrl && <button className="tapSm" onClick={() => window.open(r.photoUrl, "_blank")} style={{ background: "rgba(255,255,255,0.04)", border: `0.5px solid ${C.border}`, borderRadius: 11, padding: "11px", color: C.t2, fontWeight: 600, fontSize: 12 }}><IL i="image" size={14} gap={6}>Photo</IL></button>}
+                  <button className="tapSm" onClick={() => pdf(r)} disabled={busy === r.id} style={{ background: `${C.purple}18`, border: `0.5px solid ${C.purple}40`, borderRadius: 11, padding: "11px", color: C.purple, fontWeight: 700, fontSize: 12 }}>{busy === r.id ? "Building…" : "📄 PDF"}</button>
+                  {r.photoUrl && <button className="tapSm" onClick={() => window.open(r.photoUrl, "_blank")} style={{ background: "rgba(255,255,255,0.04)", border: `0.5px solid ${C.border}`, borderRadius: 11, padding: "11px", color: C.t2, fontWeight: 600, fontSize: 12 }}>🖼 Photo</button>}
                   {confirmDel === r.id
                     ? <button className="tapSm" onClick={() => del(r.id)} style={{ background: C.red, border: "none", borderRadius: 11, padding: "11px", color: "#fff", fontWeight: 700, fontSize: 12 }}>Confirm?</button>
                     : <button className="tapSm" onClick={() => setConfirmDel(r.id)} style={{ background: "rgba(255,69,58,0.08)", border: "0.5px solid rgba(255,69,58,0.25)", borderRadius: 11, padding: "11px", color: C.red, fontWeight: 600, fontSize: 12 }}>Delete</button>}
                 </div>
-                {copied === r.id && <div style={{ fontSize: 12, color: C.green, marginTop: 8, textAlign: "center" }}><IL i="check" size={14} width={2.6}>Message for Arun copied, paste it with the PDF</IL></div>}
+                {copied === r.id && <div style={{ fontSize: 12, color: C.green, marginTop: 8, textAlign: "center" }}>✓ Message for Arun copied, paste it with the PDF</div>}
               </div>
             )}
           </Card>
