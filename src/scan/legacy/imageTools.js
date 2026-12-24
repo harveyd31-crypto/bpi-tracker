@@ -1,5 +1,5 @@
 // Page filters for BPI Scan, applied to a straightened page canvas.
-import { enhance } from "../docscan.js";
+import { enhance } from "../../docscan.js";
 
 export const FILTERS = [
   { id: "doc", label: "Document" },

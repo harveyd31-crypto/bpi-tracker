@@ -1,55 +1,38 @@
 import { useState, useEffect, useRef } from "react";
-import { jsPDF } from "jspdf";
-import { loadImage, detectQuad, warp, FULL } from "../docscan.js";
-import { FILTERS, applyFilter, rotate90, canvasToBudgetBlob, thumbDataUrl } from "./imageTools.js";
-import CameraView from "./CameraView.jsx";
-const PDF_BUDGET = 2 * 1024 * 1024 * 0.97; // max ~2 MB per document
-import { getMeta, unlock, createDeviceVault, checkKey, resetVault, hasAnyDocs, setKeyRing, removeLockedDocs, watchFolders, saveFolders, watchDocs, saveDoc, updateDoc, deleteDocument, deletePages, loadPage } from "./store.js";
+import Session from "./Session.jsx";
+import Icon from "./icons.jsx";
+import { C, btn, SAFE_T, SAFE_B } from "./ui.js";
+import { loadImage, forReading } from "./scanner.js";
+import { draftLoad, draftClear } from "./draft.js";
+import { getMeta, unlock, createDeviceVault, checkKey, resetVault, hasAnyDocs, setKeyRing, removeLockedDocs, watchFolders, saveFolders, watchDocs, updateDoc, deleteDocument, deletePages, loadPage } from "./store.js";
 import { importKey, exportKey } from "./crypto.js";
 
-// ─── Look ─────────────────────────────────────────────────────────────────────
-const C = {
-  bg: "#0A0C0E", card: "#15181C", card2: "#1C2025", border: "rgba(255,255,255,0.08)",
-  t1: "#F4F6F8", t2: "#B8C0C8", t3: "#7C8690", t4: "#4E5760",
-  teal: "#2DD4BF", gold: "#F5B942", red: "#F87171",
-};
+const pdfLib = () => import("jspdf").then(m => m.jsPDF);
+
 const FOLDER_COLORS = ["#2DD4BF", "#F5B942", "#60A5FA", "#F87171", "#A78BFA", "#FB923C", "#34D399", "#F472B6"];
-const btn = (bg = C.card2, col = C.t1) => ({ background: bg, color: col, border: "none", borderRadius: 14, padding: "13px 16px", fontWeight: 700, fontSize: 14, cursor: "pointer" });
 const fmtDate = t => new Date(t).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
-const defaultTitle = () => "Scan " + new Date().toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", "");
 const KEY_LS = "bpiscan-key";
 const OLDKEYS_LS = "bpiscan-oldkeys"; // older keys kept so their documents stay readable
 const API_KEY = import.meta.env.VITE_ANTHROPIC_API_KEY;
 
-// ─── Smart title: Claude reads the first page and names the document ─────────
-function pageForAI(canvas, max = 1100) {
-  const s = Math.min(1, max / Math.max(canvas.width, canvas.height));
-  const c = document.createElement("canvas"); c.width = Math.round(canvas.width * s); c.height = Math.round(canvas.height * s);
-  c.getContext("2d").drawImage(canvas, 0, 0, c.width, c.height);
-  return c.toDataURL("image/jpeg", 0.7).split(",")[1];
-}
-async function urlToB64(url) {
-  const img = await loadImage(url); const c = document.createElement("canvas");
-  c.width = img.naturalWidth; c.height = img.naturalHeight; c.getContext("2d").drawImage(img, 0, 0);
-  return pageForAI(c);
-}
-async function suggestTitle(b64) {
-  if (!API_KEY || !navigator.onLine) return null;
+// ─── Reading: Claude names the document, picks its folder and can copy out its text ───
+async function askClaude(b64, text, max) {
+  if (!API_KEY || !navigator.onLine) throw new Error("No connection");
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-api-key": API_KEY, "anthropic-version": "2023-06-01", "anthropic-dangerous-direct-browser-access": "true" },
-    body: JSON.stringify({
-      model: "claude-haiku-5-5", max_tokens: 60,
-      messages: [{ role: "user", content: [
-        { type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } },
-        { type: "text", text: "Give this scanned document a short file title (3 to 7 words) in the document's own language. Say what it is, who issued it or who it concerns, and the key date or number if visible, e.g. \"Facture TotalEnergies 03-12-2026\", \"Passeport David Harvey\", \"Assurance auto AXA 2027\", \"Bon de livraison Cadetaf N°12\". Reply with the title only, no quotes." },
-      ] }],
-    }),
+    body: JSON.stringify({ model: "claude-haiku-5-5", max_tokens: max, messages: [{ role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: b64 } }, { type: "text", text }] }] }),
   });
-  const d = await r.json();
-  const t = (d.content || []).map(c => c.text || "").join("").replace(/["\n]/g, " ").replace(/\s+/g, " ").trim();
-  return t && t.length <= 80 ? t : null;
+  const d = await r.json(); if (d.error) throw new Error(d.error.message);
+  return (d.content || []).map(c => c.text || "").join("").trim();
 }
+async function describe(b64, folders) {
+  const t = await askClaude(b64, `Give this scanned document a short file title (3 to 7 words) in the document's own language. Say what it is, who issued it or who it concerns, and the key date or number if visible, e.g. "Facture TotalEnergies 03-12-2026", "Passeport David Harvey", "Bon de livraison Cadetaf N°12". Also choose the folder it belongs in from this list: ${folders.map(f => `"${f.name}"`).join(", ")}. Reply only with JSON: {"title":"...","folder":"..."}`, 120);
+  const j = JSON.parse(t.slice(t.indexOf("{"), t.lastIndexOf("}") + 1)), title = String(j.title || "").replace(/\s+/g, " ").trim();
+  return { title: title && title.length <= 80 ? title : null, folder: folders.find(f => f.name === j.folder)?.id || null };
+}
+const urlToB64 = async (url, max) => forReading(await (await fetch(url)).blob(), max);
+const readText = async url => askClaude(await urlToB64(url, 1568), "Copy out all the text on this page exactly as written, in its original language and reading order. Put table rows on one line with | between cells. Reply with the text only. If there is no text, reply with nothing.", 4000);
 
 function Logo({ size = 30 }) {
   return <img src="/scan-mark.png" alt="" style={{ height: size, width: "auto", display: "block" }} />;
@@ -80,9 +63,9 @@ function Restore({ meta, onKey, onSkip }) {
     <div style={{ minHeight: "100vh", display: "flex", flexDirection: "column", justifyContent: "center", padding: "0 28px", maxWidth: 420, margin: "0 auto" }}>
       <div style={{ display: "flex", justifyContent: "center", marginBottom: 18 }}><Logo size={60} /></div>
       <div style={{ textAlign: "center", fontSize: 24, fontWeight: 800, color: C.t1 }}>BPI Scan</div>
-      <div style={{ textAlign: "center", fontSize: 14, color: C.t3, margin: "6px 0 24px", lineHeight: 1.5 }}>{legacy ? "Enter your passcode once on this phone" : "Documents were saved with a key from another copy of BPI Scan. Enter that copy's backup code (⚙ Settings → Show backup code), or start fresh."}</div>
+      <div style={{ textAlign: "center", fontSize: 14, color: C.t3, margin: "6px 0 24px", lineHeight: 1.5 }}>{legacy ? "Enter your passcode once on this phone" : "Documents were saved with a key from another copy of BPI Scan. Enter that copy's backup code (Settings, Show backup code), or start fresh."}</div>
       <input type={legacy ? "password" : "text"} autoFocus value={code} onChange={e => setCode(e.target.value)} placeholder={legacy ? "Passcode" : "Backup code"} style={{ width: "100%", boxSizing: "border-box", background: C.card2, border: `1px solid ${C.border}`, borderRadius: 14, padding: "15px 16px", color: C.t1, fontSize: 16, outline: "none", marginBottom: 12 }} />
-      <button onClick={go} disabled={busy} style={{ ...btn(C.teal, "#00201C"), padding: 16 }}>{busy ? "…" : "Open"}</button>
+      <button onClick={go} disabled={busy} style={{ ...btn(C.teal, "#00201C"), padding: 16 }}>{busy ? "Opening" : "Open"}</button>
       {err && <div style={{ color: C.red, fontSize: 13, textAlign: "center", marginTop: 12 }}>{err}</div>}
       {onSkip
         ? <button onClick={onSkip} style={{ ...btn(), marginTop: 14, color: C.t2 }}>Later</button>
@@ -91,184 +74,32 @@ function Restore({ meta, onKey, onSkip }) {
   );
 }
 
-// ─── Corner editor ────────────────────────────────────────────────────────────
-function CornerEditor({ src, corners, setCorners }) {
-  const box = useRef(null), drag = useRef(null);
-  const move = e => {
-    if (drag.current === null || !box.current) return;
-    const r = box.current.getBoundingClientRect();
-    const x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)), y = Math.max(0, Math.min(1, (e.clientY - r.top) / r.height));
-    setCorners(corners.map((c, i) => i === drag.current ? [x, y] : c));
-  };
-  const pts = corners.map(([x, y]) => `${x * 100},${y * 100}`).join(" ");
-  return (
-    <div style={{ display: "flex", justifyContent: "center", touchAction: "none", userSelect: "none" }}>
-      <div ref={box} style={{ position: "relative", lineHeight: 0 }} onPointerMove={move} onPointerUp={() => (drag.current = null)} onPointerCancel={() => (drag.current = null)}>
-        <img src={src} alt="" draggable={false} style={{ maxWidth: "100%", maxHeight: "62vh", display: "block", borderRadius: 10 }} />
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" style={{ position: "absolute", inset: 0, width: "100%", height: "100%", pointerEvents: "none" }}>
-          <defs><mask id="m"><rect width="100" height="100" fill="white" /><polygon points={pts} fill="black" /></mask></defs>
-          <rect width="100" height="100" fill="rgba(0,0,0,0.55)" mask="url(#m)" />
-          <polygon points={pts} fill="rgba(45,212,191,0.08)" stroke={C.teal} vectorEffect="non-scaling-stroke" style={{ strokeWidth: 2.5 }} />
-        </svg>
-        {corners.map(([x, y], i) => (
-          <div key={i} onPointerDown={e => { e.preventDefault(); drag.current = i; e.currentTarget.parentElement.setPointerCapture(e.pointerId); }}
-            style={{ position: "absolute", left: `${x * 100}%`, top: `${y * 100}%`, width: 46, height: 46, marginLeft: -23, marginTop: -23, display: "flex", alignItems: "center", justifyContent: "center", touchAction: "none" }}>
-            <div style={{ width: 22, height: 22, borderRadius: "50%", background: "rgba(45,212,191,0.25)", border: `2.5px solid ${C.teal}`, boxShadow: "0 0 0 2px rgba(0,0,0,.5)" }} />
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-// ─── Quick capture: photo → (adjust corners) → Save ──────────────────────────
-function Capture({ initialFiles, folder, appendTo, onCancel, onSaved, keyRef }) {
-  const [queue, setQueue] = useState(initialFiles);
-  const [crop, setCrop] = useState(null);       // {img, src, corners, auto}
-  const [pages, setPages] = useState([]);       // {canvas, url}
-  const [filter, setFilter] = useState(() => localStorage.getItem("bpiscan-filter2") || "doc");
-  const [rot, setRot] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const [waiting, setWaiting] = useState(false);
-  const cam = useRef(null);
-
-  // open the next photo in the queue
-  useEffect(() => {
-    if (crop || !queue.length) return;
-    let dead = false;
-    (async () => {
-      const item = queue[0];
-      let src;
-      try {
-        let img, corners;
-        if (item.canvas) { // from the live camera: full-resolution frame + corners found while aiming
-          img = item.canvas;
-          src = URL.createObjectURL(await new Promise(r => item.canvas.toBlob(r, "image/jpeg", 0.85)));
-          corners = item.corners || detectQuad(img).corners;
-        } else {
-          src = URL.createObjectURL(item);
-          img = await loadImage(src); corners = detectQuad(img).corners;
-        }
-        if (!dead) { setCrop({ img, src, corners, auto: corners.map(c => [...c]) }); setRot(0); }
-      } catch { if (!dead) alert("Could not open this image."); }
-      if (!dead) setQueue(q => q.slice(1));
-    })();
-    return () => { dead = true; };
-  }, [queue, crop]);
-  useEffect(() => { if (!crop && !queue.length && !pages.length && !waiting) onCancel(); }, [crop, queue, pages, waiting]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  function finish() { // straighten + filter the current photo, return the page
-    let c = warp(crop.img, crop.corners, 2600);
-    for (let k = 0; k < rot % 4; k++) c = rotate90(c);
-    c = applyFilter(c, filter);
-    URL.revokeObjectURL(crop.src);
-    return { canvas: c, url: c.toDataURL("image/jpeg", 0.85) };
-  }
-  async function addPage() {
-    setBusy(true); await new Promise(r => setTimeout(r, 20));
-    const pg = finish(); setPages(ps => [...ps, pg]); setCrop(null); setBusy(false);
-    setWaiting(true); cam.current?.click();
-  }
-  async function save() {
-    setBusy(true); await new Promise(r => setTimeout(r, 20));
-    await saveList(crop ? [...pages, finish()] : pages);
-  }
-  async function saveList(all) {
-    try {
-      const blobs = [];
-      const total = all.length + (appendTo?.pages?.length || 0);
-      for (const p of all) blobs.push(await canvasToBudgetBlob(p.canvas, PDF_BUDGET / total));
-      const info = appendTo ? { ...appendTo }
-        : { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: defaultTitle(), folder, createdAt: Date.now(), thumb: thumbDataUrl(all[0].canvas), pages: [] };
-      const saved = await saveDoc(keyRef.current, info, blobs);
-      onSaved(saved, blobs.map(b => URL.createObjectURL(b)), appendTo ? null : pageForAI(all[0].canvas));
-    } catch (e) { alert("Could not save: " + e.message); setBusy(false); }
-  }
-  const pickFilter = f => { setFilter(f); localStorage.setItem("bpiscan-filter2", f); };
-  // Lot: process every remaining page with its detected borders, then save
-  async function saveAll() {
-    setBusy(true); await new Promise(r => setTimeout(r, 20));
-    const extra = [];
-    for (const item of queue) {
-      try {
-        const img = item.canvas || await loadImage(URL.createObjectURL(item));
-        let c = warp(img, item.corners || detectQuad(img).corners, 2600);
-        extra.push({ canvas: applyFilter(c, filter) });
-      } catch { /* skip unreadable */ }
-    }
-    const cur = crop ? [finish()] : [];
-    setCrop(null); setQueue([]);
-    await saveList([...pages, ...cur, ...extra]);
-  }
-  const more = queue.length > 0;
-
-  return (
-    <div style={{ position: "fixed", inset: 0, background: C.bg, zIndex: 50, display: "flex", flexDirection: "column" }}>
-      <input ref={cam} type="file" accept="image/*" capture="environment" style={{ display: "none" }}
-        onChange={e => { const f = [...e.target.files]; e.target.value = ""; setWaiting(false); if (f.length) setQueue(q => [...q, ...f]); }} />
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 16px 8px" }}>
-        <button onClick={onCancel} style={{ ...btn(), padding: "8px 13px", fontSize: 13, color: C.t2 }}>Cancel</button>
-        <div style={{ display: "flex", gap: 6 }}>
-          {pages.map((p, i) => <img key={i} src={p.url} alt="" style={{ height: 34, borderRadius: 4, border: `1px solid ${C.border}` }} />)}
-        </div>
-        <button disabled={!crop} onClick={() => setRot(r => r + 1)} style={{ ...btn(), padding: "8px 12px", fontSize: 14, opacity: crop ? 1 : 0.3 }}>↻{rot % 4 ? ` ${(rot % 4) * 90}°` : ""}</button>
-      </div>
-      <div style={{ flex: 1, minHeight: 0, display: "flex", alignItems: "center", justifyContent: "center", padding: "0 12px" }}>
-        {busy ? <div style={{ color: C.t3 }}>Saving…</div>
-          : crop ? <CornerEditor src={crop.src} corners={crop.corners} setCorners={c => setCrop(p => ({ ...p, corners: c }))} />
-          : pages.length ? <img src={pages[pages.length - 1].url} alt="" style={{ maxWidth: "100%", maxHeight: "60vh", borderRadius: 8 }} />
-          : <div style={{ color: C.t3 }}>Opening…</div>}
-      </div>
-      <div style={{ padding: "10px 16px 26px" }}>
-        {crop && <div style={{ display: "flex", gap: 6, justifyContent: "center", marginBottom: 10, flexWrap: "wrap" }}>
-          {FILTERS.map(f => <button key={f.id} onClick={() => pickFilter(f.id)} style={{ background: filter === f.id ? C.teal : C.card2, color: filter === f.id ? "#00201C" : C.t3, border: "none", borderRadius: 16, padding: "6px 11px", fontWeight: 700, fontSize: 12 }}>{f.label}</button>)}
-        </div>}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 2fr", gap: 10 }}>
-          <button disabled={busy} onClick={() => crop ? addPage() : (setWaiting(true), cam.current?.click())} style={{ ...btn(), padding: 17 }}>+ Page</button>
-          {more
-            ? <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-                <button disabled={busy} onClick={() => { setPages(ps => [...ps, finish()]); setCrop(null); }} style={{ ...btn(), padding: 17 }}>Next ›</button>
-                <button disabled={busy} onClick={saveAll} style={{ ...btn(C.teal, "#00201C"), padding: 17 }}>✓ Save all {pages.length + (crop ? 1 : 0) + queue.length}</button>
-              </div>
-            : <button disabled={busy || (!crop && !pages.length)} onClick={save} style={{ ...btn(C.teal, "#00201C"), padding: 17, fontSize: 17 }}>✓ Save{pages.length + (crop ? 1 : 0) > 1 ? ` ${pages.length + (crop ? 1 : 0)} pages` : ""}</button>}
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // ─── PDF ──────────────────────────────────────────────────────────────────────
 async function makePdf(urls) {
-  let doc = null;
+  const jsPDF = await pdfLib(); let doc = null;
   for (const u of urls) {
-    const img = await loadImage(u);
-    const land = img.naturalWidth > img.naturalHeight * 1.1;
-    const W = land ? 297 : 210, H = land ? 210 : 297;
+    const img = await loadImage(u), land = img.naturalWidth > img.naturalHeight, W = land ? 297 : 210, H = land ? 210 : 297;
     const bytes = new Uint8Array(await (await fetch(u)).arrayBuffer());
     if (!doc) doc = new jsPDF({ unit: "mm", format: "a4", orientation: land ? "landscape" : "portrait" });
     else doc.addPage("a4", land ? "landscape" : "portrait");
-    const m = 4, s = Math.min((W - 2 * m) / img.naturalWidth, (H - 2 * m) / img.naturalHeight);
-    doc.addImage(bytes, "JPEG", (W - img.naturalWidth * s) / 2, (H - img.naturalHeight * s) / 2, img.naturalWidth * s, img.naturalHeight * s, undefined, "NONE");
+    const a4 = Math.abs(img.naturalWidth / img.naturalHeight / (W / H) - 1) < 0.03; // a real A4 page fills the sheet
+    const m = a4 ? 0 : 6, k = Math.min((W - 2 * m) / img.naturalWidth, (H - 2 * m) / img.naturalHeight);
+    const w = a4 ? W : img.naturalWidth * k, h = a4 ? H : img.naturalHeight * k;
+    doc.addImage(bytes, "JPEG", (W - w) / 2, (H - h) / 2, w, h, undefined, "NONE");
   }
-  return doc;
+  return doc.output("blob");
 }
-const safeName = t => (t || "Scan").replace(/[^\p{L}\p{N} _-]+/gu, "").trim().replace(/\s+/g, "_") + ".pdf";
-async function sharePdf(title, urls) {
-  const doc = await makePdf(urls), name = safeName(title);
-  const file = new File([doc.output("blob")], name, { type: "application/pdf" });
-  if (navigator.canShare?.({ files: [file] })) {
-    try { await navigator.share({ files: [file], title }); return; } catch (e) { if (e.name === "AbortError") return; }
-  }
-  doc.save(name);
+const safeName = t => (t || "Scan").replace(/[^\p{L}\p{N} _-]+/gu, "").trim().replace(/\s+/g, "_");
+async function shareFiles(files, title) {
+  if (navigator.canShare?.({ files })) { try { await navigator.share({ files, title }); return; } catch (e) { if (e.name === "AbortError") return; } }
+  for (const f of files) { const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = f.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 30000); }
 }
+const pdfFile = async (title, urls) => new File([await makePdf(urls)], safeName(title) + ".pdf", { type: "application/pdf" });
 
 // ─── Viewer ───────────────────────────────────────────────────────────────────
-function Viewer({ docInfo, folders, keyRef, onBack, onAddPages, preloaded }) {
-  const [urls, setUrls] = useState(preloaded || []);
-  const [err, setErr] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [confirmDel, setConfirmDel] = useState(false);
-  const d = docInfo;
+function Viewer({ docInfo, folders, keyRef, onBack, onAddPages, preloaded, say }) {
+  const [urls, setUrls] = useState(preloaded || []), [err, setErr] = useState(""), [busy, setBusy] = useState(""), [confirmDel, setConfirmDel] = useState(false), [text, setText] = useState(null);
+  const d = docInfo, ready = useRef(null);
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -276,35 +107,39 @@ function Viewer({ docInfo, folders, keyRef, onBack, onAddPages, preloaded }) {
       catch (e) { if (alive && !preloaded) setErr(e.message); }
     })();
     return () => { alive = false; };
-  }, [d.pages.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [d.pages.map(p => p.pid).join()]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { // the PDF is prepared ahead, so Share opens at once
+    ready.current = null; if (!urls.length || urls.length < d.pages.length) return; let on = true;
+    const t = setTimeout(() => makePdf(urls).then(b => { if (on) ready.current = b; }).catch(() => {}), 250);
+    return () => { on = false; clearTimeout(t); };
+  }, [urls]); // eslint-disable-line react-hooks/exhaustive-deps
   const folder = folders.find(f => f.id === d.folder);
   const rename = () => { const t = prompt("Rename document", d.title); if (t && t.trim()) updateDoc(keyRef.current, { ...d, title: t.trim() }); };
-  const [naming, setNaming] = useState(false);
-  async function smartName() {
-    if (!urls[0]) return;
-    setNaming(true);
-    try { const t = await suggestTitle(await urlToB64(urls[0])); if (t) updateDoc(keyRef.current, { ...d, title: t }); else alert("Couldn't read a title (no connection?)"); }
-    catch (e) { alert(e.message); }
-    setNaming(false);
-  }
+  const work = (name, fn) => async () => { setBusy(name); try { await fn(); } catch (e) { say(e.message); } setBusy(""); };
+  const smartName = work("name", async () => { const t = await describe(await urlToB64(urls[0]), folders); if (!t.title) throw new Error("No title could be read"); await updateDoc(keyRef.current, { ...d, title: t.title }); });
   const move = id => updateDoc(keyRef.current, { ...d, folder: id });
-  async function share() { setBusy(true); try { await sharePdf(d.title, urls); } catch (e) { alert(e.message); } setBusy(false); }
+  const share = work("pdf", async () => shareFiles([ready.current ? new File([ready.current], safeName(d.title) + ".pdf", { type: "application/pdf" }) : await pdfFile(d.title, urls)], d.title));
+  const sharePics = work("pics", async () => { const f = []; for (let i = 0; i < urls.length; i++) f.push(new File([await (await fetch(urls[i])).blob()], safeName(d.title) + (urls.length > 1 ? `_${i + 1}` : "") + ".jpg", { type: "image/jpeg" })); await shareFiles(f, d.title); });
+  const showText = work("text", async () => {
+    if (d.text) return setText(d.text); const out = []; for (const u of urls) out.push(await readText(u));
+    const t = out.join("\n\n").trim(); if (!t) throw new Error("No text found"); setText(t); await updateDoc(keyRef.current, { ...d, text: t.slice(0, 200000) });
+  });
   async function removePage(i) {
     if (d.pages.length === 1) return;
     if (!confirm("Delete this page?")) return;
     const p = d.pages[i]; await deletePages([p]);
     setUrls(u => u.filter((_, j) => j !== i));
-    updateDoc(keyRef.current, { ...d, pages: d.pages.filter((_, j) => j !== i) });
+    updateDoc(keyRef.current, { ...d, text: "", pages: d.pages.filter((_, j) => j !== i) });
   }
   return (
     <div style={{ position: "fixed", inset: 0, background: C.bg, zIndex: 40, overflowY: "auto", paddingBottom: 110 }}>
-      <div style={{ position: "sticky", top: 0, background: "rgba(10,12,14,0.92)", backdropFilter: "blur(12px)", padding: "14px 16px", display: "flex", alignItems: "center", gap: 10, zIndex: 2, borderBottom: `0.5px solid ${C.border}` }}>
-        <button onClick={onBack} style={{ ...btn(), padding: "8px 13px", fontSize: 13, color: C.t2 }}>‹</button>
+      <div style={{ position: "sticky", top: 0, background: "rgba(10,12,14,0.92)", backdropFilter: "blur(12px)", padding: `${SAFE_T} 16px 12px`, display: "flex", alignItems: "center", gap: 10, zIndex: 2, borderBottom: `0.5px solid ${C.border}` }}>
+        <button onClick={onBack} aria-label="Back" style={{ ...btn(), padding: 11, color: C.t2 }}><Icon name="back" /></button>
         <div onClick={rename} style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ color: C.t1, fontWeight: 700, fontSize: 16, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{d.title} <span style={{ color: C.t4, fontSize: 13 }}>✎</span></div>
+          <div style={{ color: C.t1, fontWeight: 700, fontSize: 16, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{d.title}</div>
           <div style={{ color: C.t3, fontSize: 12 }}>{fmtDate(d.createdAt)} · {d.pages.length} page{d.pages.length > 1 ? "s" : ""}{folder ? ` · ${folder.name}` : ""}</div>
         </div>
-        <button onClick={smartName} disabled={naming || !urls[0]} title="Name from content" style={{ ...btn(), padding: "8px 11px", fontSize: 13, color: C.gold }}>{naming ? "…" : "✨"}</button>
+        <button onClick={rename} aria-label="Rename" style={{ ...btn(), padding: 11, color: C.t2 }}><Icon name="edit" /></button>
       </div>
       <div style={{ display: "flex", gap: 6, overflowX: "auto", padding: "12px 16px 4px" }}>
         {folders.map(f => <button key={f.id} onClick={() => move(f.id)} style={{ flexShrink: 0, background: d.folder === f.id ? f.color : C.card2, color: d.folder === f.id ? "#000" : C.t3, border: "none", borderRadius: 20, padding: "7px 12px", fontWeight: 700, fontSize: 12 }}>{f.name}</button>)}
@@ -314,19 +149,27 @@ function Viewer({ docInfo, folders, keyRef, onBack, onAddPages, preloaded }) {
         {d.pages.map((p, i) => (
           <div key={p.pid} style={{ position: "relative", width: "100%", textAlign: "center" }}>
             {urls[i] ? <img src={urls[i]} alt="" style={{ maxWidth: "100%", borderRadius: 6, boxShadow: "0 8px 30px rgba(0,0,0,.45)" }} />
-              : <div style={{ height: 300, borderRadius: 8, background: C.card, display: "flex", alignItems: "center", justifyContent: "center", color: C.t4, fontSize: 13 }}>Decrypting…</div>}
+              : <div style={{ height: 300, borderRadius: 8, background: C.card, display: "flex", alignItems: "center", justifyContent: "center", color: C.t4, fontSize: 13 }}>Opening</div>}
             <div style={{ position: "absolute", top: 8, left: 8, background: "rgba(0,0,0,.6)", color: "#fff", fontSize: 11, borderRadius: 8, padding: "3px 8px" }}>{i + 1}</div>
-            {d.pages.length > 1 && <button onClick={() => removePage(i)} style={{ position: "absolute", top: 6, right: 6, background: "rgba(0,0,0,.6)", color: C.red, border: "none", borderRadius: 8, padding: "4px 9px", fontSize: 12, fontWeight: 700 }}>Delete page</button>}
+            {d.pages.length > 1 && <button onClick={() => removePage(i)} style={{ position: "absolute", top: 8, right: 8, background: "rgba(0,0,0,.65)", color: "#fff", border: "none", borderRadius: 20, width: 40, height: 40, display: "flex", alignItems: "center", justifyContent: "center", padding: 0 }} aria-label="Delete this page"><Icon name="trash" size={19} /></button>}
           </div>
         ))}
       </div>
-      <div style={{ position: "fixed", left: 0, right: 0, bottom: 0, padding: "12px 16px 26px", background: "linear-gradient(transparent, rgba(10,12,14,0.97) 30%)", display: "grid", gridTemplateColumns: "1.4fr 1fr 0.9fr", gap: 8 }}>
-        <button disabled={busy || urls.length < d.pages.length} onClick={share} style={{ ...btn(C.teal, "#00201C"), padding: 15 }}>{busy ? "…" : "Share PDF"}</button>
-        <button onClick={() => onAddPages(d)} style={{ ...btn(), padding: 15 }}>+ Pages</button>
+      <div style={{ position: "fixed", left: 0, right: 0, bottom: 0, padding: `10px 12px ${SAFE_B}`, background: "rgba(10,12,14,0.97)", borderTop: `0.5px solid ${C.border}` }}>
+        <div style={{ display: "flex", marginBottom: 8 }}>
+          {[["plus", "Add page", () => onAddPages(d)], ["text", "Text", showText, "text"], ["name", "Auto name", smartName, "name"], ["image", "Images", sharePics, "pics"], ["trash", "Delete", () => setConfirmDel(true)]].map(([ic, l, fn, id]) =>
+            <button key={l} onClick={fn} disabled={!!busy || (id && urls.length < d.pages.length)} style={{ flex: 1, background: "none", border: "none", color: l === "Delete" ? C.red : C.t2, opacity: busy && busy !== id ? 0.4 : 1, display: "grid", justifyItems: "center", gap: 5, fontSize: 12, fontWeight: 600, padding: "8px 0" }}><Icon name={ic} size={22} />{busy === id && id ? "Working" : l}</button>)}
+        </div>
         {confirmDel
-          ? <button onClick={async () => { await deleteDocument(d); onBack(); }} style={{ ...btn(C.red, "#fff"), padding: 15 }}>Confirm</button>
-          : <button onClick={() => setConfirmDel(true)} style={{ ...btn("rgba(248,113,113,0.12)", C.red), padding: 15 }}>Delete</button>}
+          ? <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}><button onClick={() => setConfirmDel(false)} style={{ ...btn(), padding: 16 }}>Keep</button><button onClick={async () => { await deleteDocument(d); onBack(); }} style={{ ...btn(C.red, "#fff"), padding: 16 }}>Delete for good</button></div>
+          : <button disabled={!!busy || urls.length < d.pages.length} onClick={share} style={{ ...btn(C.teal, C.ink), width: "100%", padding: 16, fontSize: 16 }}><Icon name="share" />{busy === "pdf" ? "Preparing" : "Share PDF"}</button>}
       </div>
+      {text !== null && <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.6)", zIndex: 60, display: "flex", alignItems: "flex-end" }} onClick={() => setText(null)}>
+        <div onClick={e => e.stopPropagation()} style={{ background: C.card, width: "100%", borderRadius: "22px 22px 0 0", padding: `18px 16px ${SAFE_B}`, maxHeight: "82vh", display: "flex", flexDirection: "column" }}>
+          <div style={{ whiteSpace: "pre-wrap", overflowY: "auto", color: C.t1, fontSize: 15, lineHeight: 1.55, userSelect: "text", WebkitUserSelect: "text", wordBreak: "break-word" }}>{text}</div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1.6fr", gap: 8, marginTop: 14 }}><button onClick={() => setText(null)} style={{ ...btn(), padding: 15 }}>Close</button><button onClick={async () => { try { await navigator.clipboard.writeText(text); say("Text copied"); setText(null); } catch { say("Hold the text to copy it"); } }} style={{ ...btn(C.teal, C.ink), padding: 15 }}><Icon name="copy" size={18} />Copy</button></div>
+        </div>
+      </div>}
     </div>
   );
 }
@@ -348,7 +191,7 @@ function FolderManager({ folders, docs, keyRef, onClose }) {
   const recolor = f => save(list.map(x => x.id === f.id ? { ...x, color: FOLDER_COLORS[(FOLDER_COLORS.indexOf(x.color) + 1) % FOLDER_COLORS.length] } : x));
   return (
     <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 60, display: "flex", alignItems: "flex-end" }} onClick={onClose}>
-      <div onClick={e => e.stopPropagation()} style={{ background: C.card, width: "100%", borderRadius: "22px 22px 0 0", padding: "18px 16px 30px", maxHeight: "80vh", overflowY: "auto" }}>
+      <div onClick={e => e.stopPropagation()} style={{ background: C.card, width: "100%", borderRadius: "22px 22px 0 0", padding: `18px 16px ${SAFE_B}`, maxHeight: "80vh", overflowY: "auto" }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
           <div style={{ color: C.t1, fontWeight: 800, fontSize: 18 }}>Settings</div>
           <button onClick={onClose} style={{ ...btn(), padding: "8px 13px", fontSize: 13 }}>Done</button>
@@ -361,8 +204,9 @@ function FolderManager({ folders, docs, keyRef, onClose }) {
             <button onClick={() => remove(f)} style={{ ...btn("rgba(248,113,113,0.12)", C.red), padding: "7px 11px", fontSize: 12 }}>Delete</button>
           </div>
         ))}
-        <button onClick={add} style={{ ...btn(C.card2, C.teal), width: "100%", marginTop: 12 }}>+ New folder</button>
+        <button onClick={add} style={{ ...btn(C.card2, C.teal), width: "100%", marginTop: 12 }}><Icon name="plus" size={17} />New folder</button>
         <BackupCode keyRef={keyRef} />
+        <button onClick={() => window.__bpiPrevious?.(true)} style={{ ...btn("transparent", C.t3), width: "100%", marginTop: 14 }}>Use the previous scanner</button>
       </div>
     </div>
   );
@@ -402,25 +246,22 @@ export default function ScanApp() {
     try { await removeLockedDocs(keyRef.current, locked); setLocked([]); }
     catch (e) { alert("Couldn't remove them (connection?): " + e.message); }
   }
-  const [camera, setCamera] = useState(null);    // {appendTo?} while the live camera is open
-  const [camErr, setCamErr] = useState(false);
-  const [scanMode, setScanModeS] = useState(() => localStorage.getItem("bpiscan-mode") || "simple");
-  const setScanMode = m => { setScanModeS(m); localStorage.setItem("bpiscan-mode", m); };
-  const openCamera = (appendTo) => {
-    if (navigator.mediaDevices?.getUserMedia) setCamera({ appendTo });
-    else cam.current?.click();
-  };
+  const [note, setNote] = useState("");
+  const say = t => { setNote(t); setTimeout(() => setNote(n => n === t ? "" : n), 3500); };
+  const [draft, setDraft] = useState(null); // pages left over from a scan that was never saved
+  const openCamera = appendTo => setCapture({ files: [], appendTo });
   const docsRef = useRef([]); docsRef.current = docs;
-  async function autoName(saved, b64) {
+  async function autoName(saved, b64, mayMove) {
     try {
-      const t = await suggestTitle(b64); if (!t) return;
-      const cur = docsRef.current.find(d => d.id === saved.id) || saved;
-      if (cur.title !== saved.title) return; // renamed by hand meanwhile
-      await updateDoc(keyRef.current, { ...cur, title: t });
-      setToast(x => x && x.id === saved.id ? { ...x, title: t } : x);
+      const t = await describe(b64, folders), cur = docsRef.current.find(d => d.id === saved.id) || saved, up = { ...cur };
+      if (t.title && cur.title === saved.title) up.title = t.title; // not renamed by hand meanwhile
+      if (t.folder && mayMove && cur.folder === saved.folder) up.folder = t.folder;
+      if (up.title === cur.title && up.folder === cur.folder) return;
+      await updateDoc(keyRef.current, up); setToast(x => x && x.id === saved.id ? { ...x, title: up.title, folder: up.folder } : x);
     } catch (e) { console.warn("auto-name:", e.message); }
   }
-  const cam = useRef(null), imp = useRef(null);
+  useEffect(() => { if (phase !== "app") return; draftLoad().then(l => l.length && setDraft(l)); const t = setTimeout(() => pdfLib().catch(() => {}), 2500); return () => clearTimeout(t); }, [phase]);
+  const imp = useRef(null);
 
   useEffect(() => {
     (async () => {
@@ -474,20 +315,19 @@ export default function ScanApp() {
     onSkip={keyRef.current ? () => setPhase("app") : null} />;
 
   const q = search.trim().toLowerCase();
-  const shown = docs.filter(d => (sel === "all" || d.folder === sel) && (!q || (d.title || "").toLowerCase().includes(q)));
+  const shown = docs.filter(d => (sel === "all" || d.folder === sel) && (!q || ((d.title || "") + " " + (d.text || "")).toLowerCase().includes(q)));
   const viewDoc = viewing && docs.find(d => d.id === viewing.id);
   const folderOf = id => folders.find(f => f.id === id);
 
   return (
     <div style={{ maxWidth: 720, margin: "0 auto", paddingBottom: 120 }}>
-      <input ref={cam} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={e => { const f = [...e.target.files]; e.target.value = ""; if (f.length) setCapture({ files: f }); }} />
       <input ref={imp} type="file" accept="image/*" multiple style={{ display: "none" }} onChange={e => { const f = [...e.target.files]; e.target.value = ""; if (f.length) setCapture({ files: f }); }} />
 
-      <div style={{ position: "sticky", top: 0, zIndex: 5, background: "rgba(10,12,14,0.92)", backdropFilter: "blur(14px)", padding: "16px 16px 10px" }}>
+      <div style={{ position: "sticky", top: 0, zIndex: 5, background: "rgba(10,12,14,0.92)", backdropFilter: "blur(14px)", padding: `${SAFE_T} 16px 10px` }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
           <Logo size={30} />
           <div style={{ flex: 1, fontSize: 21, fontWeight: 800, color: C.t1, letterSpacing: "-0.03em" }}>BPI <span style={{ color: C.teal }}>Scan</span></div>
-          <button onClick={() => setManage(true)} title="Settings" style={{ ...btn(), padding: "8px 11px", fontSize: 15 }}>⚙</button>
+          <button onClick={() => setManage(true)} aria-label="Settings" style={{ ...btn(), padding: 11, color: C.t2 }}><Icon name="settings" /></button>
         </div>
         <input placeholder="Search documents" value={search} onChange={e => setSearch(e.target.value)} style={{ width: "100%", boxSizing: "border-box", marginTop: 12, background: C.card, border: `1px solid ${C.border}`, borderRadius: 12, padding: "11px 14px", color: C.t1, fontSize: 15, outline: "none" }} />
         <div style={{ display: "flex", gap: 6, overflowX: "auto", marginTop: 10, paddingBottom: 2 }}>
@@ -495,7 +335,7 @@ export default function ScanApp() {
             const on = sel === f.id, n = f.id === "all" ? docs.length : docs.filter(d => d.folder === f.id).length;
             return <button key={f.id} onClick={() => setSel(f.id)} style={{ flexShrink: 0, background: on ? f.color : C.card, color: on ? "#000" : C.t2, border: on ? "none" : `0.5px solid ${C.border}`, borderRadius: 20, padding: "8px 13px", fontWeight: 700, fontSize: 13 }}>{f.name} <span style={{ opacity: 0.6, fontWeight: 600 }}>{n}</span></button>;
           })}
-          <button onClick={() => setManage(true)} style={{ flexShrink: 0, background: "transparent", color: C.teal, border: `0.5px dashed ${C.teal}`, borderRadius: 20, padding: "8px 13px", fontWeight: 700, fontSize: 13 }}>+ Folder</button>
+          <button onClick={() => setManage(true)} style={{ flexShrink: 0, background: "transparent", color: C.teal, border: `0.5px dashed ${C.teal}`, borderRadius: 20, padding: "8px 13px", fontWeight: 700, fontSize: 13, display: "flex", alignItems: "center", gap: 5 }}><Icon name="plus" size={14} width={2.4} />Folder</button>
         </div>
       </div>
 
@@ -508,6 +348,12 @@ export default function ScanApp() {
           </div>
         </div>
       )}
+      {draft && !capture && <div style={{ margin: "8px 16px 0", background: C.card, border: `1px solid ${C.teal}`, borderRadius: 14, padding: "12px 14px", display: "flex", alignItems: "center", gap: 10 }}>
+        <img src={draft.view ||= URL.createObjectURL(draft[0].raw)} alt="" style={{ width: 38, height: 48, objectFit: "cover", borderRadius: 6 }} />
+        <div style={{ flex: 1, color: C.t1, fontWeight: 700, fontSize: 14 }}>Unsaved scan, {draft.length} page{draft.length > 1 ? "s" : ""}</div>
+        <button onClick={async () => { if (confirm("Discard this scan?")) { await draftClear(); setDraft(null); } }} style={{ ...btn(), padding: "11px 12px", fontSize: 13 }}>Discard</button>
+        <button onClick={() => { const a = docs.find(d => d.id === draft[0].appendTo); setCapture({ restored: draft, appendTo: a }); setDraft(null); }} style={{ ...btn(C.teal, C.ink), padding: "11px 12px", fontSize: 13 }}>Continue</button>
+      </div>}
       {shown.length === 0 ? (
         <div style={{ textAlign: "center", color: C.t4, padding: "90px 30px", fontSize: 14, lineHeight: 1.6 }}>
           <div style={{ display: "flex", justifyContent: "center", opacity: 0.5, marginBottom: 14 }}><Logo size={44} /></div>
@@ -537,63 +383,31 @@ export default function ScanApp() {
         </div>
       )}
 
-      <div style={{ position: "fixed", left: 0, right: 0, bottom: 0, padding: "14px 20px 28px", background: "linear-gradient(transparent, rgba(10,12,14,0.96) 35%)", display: "flex", gap: 10, justifyContent: "center", zIndex: 6 }}>
-        <button onClick={() => imp.current?.click()} style={{ ...btn(C.card2, C.t1), padding: "17px 20px", borderRadius: 18, border: `0.5px solid ${C.border}` }}>🖼 Import</button>
-        <button onClick={() => openCamera()} style={{ ...btn(C.teal, "#00201C"), flex: 1, maxWidth: 260, padding: "17px 20px", borderRadius: 18, fontSize: 16, boxShadow: "0 8px 30px rgba(45,212,191,0.35)" }}>📷 Scan</button>
+      <div style={{ position: "fixed", left: 0, right: 0, bottom: 0, padding: `14px 20px ${SAFE_B}`, background: "linear-gradient(transparent, rgba(10,12,14,0.96) 35%)", display: "flex", gap: 10, justifyContent: "center", zIndex: 6 }}>
+        <button onClick={() => imp.current?.click()} style={{ ...btn(C.card2, C.t1), padding: "17px 20px", borderRadius: 18, border: `0.5px solid ${C.border}` }}><Icon name="image" />Import</button>
+        <button onClick={() => openCamera()} style={{ ...btn(C.teal, "#00201C"), flex: 1, maxWidth: 260, padding: "17px 20px", borderRadius: 18, fontSize: 16, boxShadow: "0 8px 30px rgba(45,212,191,0.35)" }}><Icon name="camera" size={22} />Scan</button>
       </div>
 
-      {viewDoc && !capture && <Viewer docInfo={viewDoc} folders={folders} keyRef={keyRef} preloaded={viewing.preloaded} onBack={() => setViewing(null)} onAddPages={d => setCapture({ files: [], appendTo: d, ask: true })} />}
-      {capture && !capture.ask && <Capture keyRef={keyRef} folder={sel !== "all" ? sel : (folders[0]?.id || "personal")} appendTo={capture.appendTo}
-        initialFiles={capture.files} onCancel={() => setCapture(null)}
+      {viewDoc && !capture && <Viewer docInfo={viewDoc} folders={folders} keyRef={keyRef} preloaded={viewing.preloaded} say={say} onBack={() => setViewing(null)} onAddPages={d => openCamera(d)} />}
+      {capture && <Session keyRef={keyRef} files={capture.files} restored={capture.restored} appendTo={capture.appendTo} folder={sel !== "all" ? sel : (folders[0]?.id || "personal")} onClose={() => setCapture(null)}
         onSaved={(saved, urls, b64) => {
-          if (b64) autoName(saved, b64);
-          const wasAppend = !!capture.appendTo; setCapture(null);
-          if (wasAppend) { setViewing({ id: saved.id }); return; }
-          setToast({ title: saved.title, urls, id: saved.id }); setTimeout(() => setToast(t => t && t.id === saved.id ? null : t), 7000);
+          const add = !!capture.appendTo; setCapture(null);
+          if (add) { if (saved.text) updateDoc(keyRef.current, { ...saved, text: "" }); setViewing({ id: saved.id }); return; }
+          setToast({ title: saved.title, urls, id: saved.id, folder: saved.folder }); setTimeout(() => setToast(t => t && t.id === saved.id ? null : t), 9000);
+          if (b64) autoName(saved, b64, sel === "all");
         }} />}
       {toast && !capture && !viewDoc && (
-        <div style={{ position: "fixed", left: 16, right: 16, bottom: 104, zIndex: 30, background: C.card2, border: `0.5px solid ${C.border}`, borderRadius: 16, padding: "12px 14px", display: "flex", alignItems: "center", gap: 10, boxShadow: "0 10px 40px rgba(0,0,0,.5)" }}>
+        <div style={{ position: "fixed", left: 16, right: 16, bottom: 112, zIndex: 30, background: C.card2, border: `0.5px solid ${C.border}`, borderRadius: 16, padding: "12px 14px", display: "flex", alignItems: "center", gap: 8, boxShadow: "0 10px 40px rgba(0,0,0,.5)" }}>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ color: C.teal, fontWeight: 800, fontSize: 13 }}>✓ Saved as PDF</div>
-            <div style={{ color: C.t3, fontSize: 12, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{toast.title}</div>
+            <div style={{ color: C.teal, fontWeight: 800, fontSize: 13 }}>Saved{folderOf(toast.folder) ? ` in ${folderOf(toast.folder).name}` : ""}</div>
+            <div style={{ color: C.t2, fontSize: 13, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{toast.title}</div>
           </div>
-          <button onClick={() => sharePdf(toast.title, toast.urls)} style={{ ...btn(C.teal, "#00201C"), padding: "9px 13px", fontSize: 13 }}>Share</button>
-          <button onClick={() => { setViewing({ id: toast.id, preloaded: toast.urls }); setToast(null); }} style={{ ...btn(), padding: "9px 13px", fontSize: 13 }}>Open</button>
+          <button onClick={() => pdfFile(toast.title, toast.urls).then(f => shareFiles([f], toast.title)).catch(e => say(e.message))} style={{ ...btn(C.teal, C.ink), padding: "11px 13px", fontSize: 13 }}>Share</button>
+          <button onClick={() => { setViewing({ id: toast.id, preloaded: toast.urls }); setToast(null); }} style={{ ...btn(), padding: "11px 13px", fontSize: 13 }}>Open</button>
         </div>
       )}
-      {capture?.ask && <AskSource onPick={files => setCapture(c => ({ ...c, files, ask: false }))} onCamera={() => { const a = capture.appendTo; setCapture(null); openCamera(a); }} onCancel={() => setCapture(null)} />}
-      {camera && <CameraView mode={scanMode} setMode={setScanMode}
-        onCancel={() => setCamera(null)}
-        onImport={() => { const a = camera.appendTo; setCamera(null); if (a) setCapture({ files: [], appendTo: a, ask: true }); else imp.current?.click(); }}
-        onFallback={() => { setCamera(null); setCamErr(true); }}
-        onDone={items => { const a = camera.appendTo; setCamera(null); setCapture({ files: items, appendTo: a }); }} />}
-      {camErr && (
-        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 70, display: "flex", alignItems: "flex-end" }} onClick={() => setCamErr(false)}>
-          <div onClick={e => e.stopPropagation()} style={{ background: C.card, width: "100%", borderRadius: "22px 22px 0 0", padding: "18px 16px 30px", display: "grid", gap: 8 }}>
-            <div style={{ color: C.t2, fontSize: 14, lineHeight: 1.5, marginBottom: 4 }}>The live camera isn't available here (permission refused?). Use the phone camera instead.</div>
-            <button style={{ ...btn(C.teal, "#00201C"), padding: 16 }} onClick={() => { setCamErr(false); cam.current?.click(); }}>📷 Open camera</button>
-            <button style={{ ...btn("transparent", C.t3), padding: 12 }} onClick={() => setCamErr(false)}>Cancel</button>
-          </div>
-        </div>
-      )}
+      {note && <div role="status" style={{ position: "fixed", top: `calc(${SAFE_T} + 60px)`, left: 0, right: 0, zIndex: 90, display: "flex", justifyContent: "center", pointerEvents: "none" }}><div style={{ background: C.card2, color: C.t1, fontSize: 14, borderRadius: 14, padding: "11px 16px", maxWidth: "80%", boxShadow: "0 6px 24px rgba(0,0,0,.5)" }}>{note}</div></div>}
       {manage && <FolderManager folders={folders} docs={docs} keyRef={keyRef} onClose={() => setManage(false)} />}
-    </div>
-  );
-}
-
-// When adding pages to an existing document: camera or photos
-function AskSource({ onPick, onCamera, onCancel }) {
-  const cam = useRef(null), imp = useRef(null);
-  const take = e => { const f = [...e.target.files]; e.target.value = ""; if (f.length) onPick(f); };
-  return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.6)", zIndex: 70, display: "flex", alignItems: "flex-end" }} onClick={onCancel}>
-      <input ref={cam} type="file" accept="image/*" capture="environment" style={{ display: "none" }} onChange={take} />
-      <input ref={imp} type="file" accept="image/*" multiple style={{ display: "none" }} onChange={take} />
-      <div onClick={e => e.stopPropagation()} style={{ background: C.card, width: "100%", borderRadius: "22px 22px 0 0", padding: "18px 16px 30px", display: "grid", gap: 8 }}>
-        <button style={{ ...btn(C.teal, "#00201C"), padding: 16 }} onClick={() => navigator.mediaDevices?.getUserMedia ? onCamera() : cam.current?.click()}>📷 Scan pages</button>
-        <button style={{ ...btn(), padding: 16 }} onClick={() => imp.current?.click()}>🖼 From photos</button>
-        <button style={{ ...btn("transparent", C.t3), padding: 12 }} onClick={onCancel}>Cancel</button>
-      </div>
     </div>
   );
 }

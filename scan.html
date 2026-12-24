@@ -16,7 +16,7 @@
       html,body{margin:0;background:#0A0C0E;color:#F4F6F8;font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Inter","Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
       button{font-family:inherit;cursor:pointer} button:active{transform:scale(.97)} input{font-family:inherit}
       *{-webkit-tap-highlight-color:transparent} ::-webkit-scrollbar{display:none}
-      body{padding-top:env(safe-area-inset-top)}
+      .spin{animation:spin .8s linear infinite} @keyframes spin{to{transform:rotate(360deg)}} button:disabled{cursor:default}
     </style>
     <script>
       if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js"));

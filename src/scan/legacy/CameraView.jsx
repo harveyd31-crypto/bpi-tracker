@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { detectQuad } from "../docscan.js";
+import { detectQuad } from "../../docscan.js";
 
 // Live camera with real-time page detection (like CamScanner):
 // the page is highlighted while you aim; when it holds still it is captured automatically.

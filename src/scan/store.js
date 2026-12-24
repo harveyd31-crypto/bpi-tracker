@@ -134,8 +134,8 @@ const pageCache = new Map();
 export async function loadPage(key, page) {
   if (pageCache.has(page.pid)) return pageCache.get(page.pid);
   let ct = "";
-  for (let k = 0; k < page.parts; k++) {
-    const s = await getDoc(ref(`scanpage-${page.pid}-${k}`));
+  const parts = await Promise.all(Array.from({ length: page.parts }, (_, k) => getDoc(ref(`scanpage-${page.pid}-${k}`)))); // all at once
+  for (const s of parts) {
     if (!s.exists()) throw new Error("page not found (still uploading from another phone?)");
     ct += s.data().data;
   }
