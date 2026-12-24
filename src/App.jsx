@@ -1183,22 +1183,25 @@ export default function App() {
     return()=>{window.removeEventListener("online",on);window.removeEventListener("offline",off);window.removeEventListener("bpi-save-error",err);};
   },[]);
   useEffect(()=>{
-    migrateOldLog(); // runs in the background, never holds up the list
-    let got=false, alive=true;
+    let got=false, alive=true, unsub=()=>{};
     const backup=async()=>{ // the old single-document log, only if the live list can't be read
       try{const r=await window.storage.get(LOG_KEY);if(alive&&!got)setLog(JSON.parse(r.value)||[]);}catch{/* nothing */}
       if(alive)setLogLoaded(true);
     };
     const slow=setTimeout(()=>{if(!got)backup();},10000);
-    const q=query(collection(_db,"bpi"),orderBy("_logTs","desc"),limit(logLimit));
-    const unsub=onSnapshot(q,{includeMetadataChanges:true},snap=>{
-      if(snap.empty&&snap.metadata.fromCache) return; // nothing on this phone yet: wait for the server
-      got=true;
-      const es=snap.docs.map(d=>d.data().entry).filter(Boolean);
-      knownIds.current=new Set(es.map(e=>e.id));
-      setLog(es);setLogLoaded(true);setLogMore(snap.size>=logLimit);
-      setPending(snap.docs.filter(d=>d.metadata.hasPendingWrites).length);
-    },e=>{console.error("log listener:",e.message);backup();});
+    // same start order as before, but never wait more than 3 seconds for the one-off check
+    Promise.race([migrateOldLog(),new Promise(r=>setTimeout(r,3000))]).then(()=>{
+      if(!alive) return;
+      const q=query(collection(_db,"bpi"),orderBy("_logTs","desc"),limit(logLimit));
+      unsub=onSnapshot(q,{includeMetadataChanges:true},snap=>{
+        if(snap.empty&&snap.metadata.fromCache) return; // nothing on this phone yet: wait for the server
+        got=true;
+        const es=snap.docs.map(d=>d.data().entry).filter(Boolean);
+        knownIds.current=new Set(es.map(e=>e.id));
+        setLog(es);setLogLoaded(true);setLogMore(snap.size>=logLimit);
+        setPending(snap.docs.filter(d=>d.metadata.hasPendingWrites).length);
+      },e=>{console.error("log listener:",e.message);backup();});
+    });
     return()=>{alive=false;clearTimeout(slow);unsub();};
   },[logLimit]);
   // Bridge: phones still running an old copy of the app save into the old single log
